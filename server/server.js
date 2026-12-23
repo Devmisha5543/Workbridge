@@ -2,75 +2,129 @@ const express = require('express');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
+const mysql = require('mysql2/promise');
 const app = express();
 
 app.use(express.json()); //parse req in json form
+
+const db = mysql.createPool({ //how the server connects with the db
+  host: process.env.DB_HOST || '127.0.0.1',
+  user: process.env.DB_USER || 'root',
+  password: process.env.DB_PASSWORD || '',
+  database: process.env.DB_NAME || 'workbridge',
+  port: Number(process.env.DB_PORT) || 3306,
+  waitForConnections: true,
+  connectionLimit: 10,
+});
 
 app.get('/api/health', (req, res) => { //get request route
     res.json({ ok: true, message: 'API running'})
 });
 
-app.post('/api/register', (req, res) =>{
-    const {name, email, password, role } = req.body || {};
+app.get('/api/db-test', async (req, res) => {
+  try {
+    const [rows] = await db.query('SELECT DATABASE() AS db, 1 + 1 AS result');
+    return res.json({ ok: true, data: rows[0] });
+  } catch (err) {
+    console.error('Database error:', err.message);
+    return res.status(500).json({ ok: false, error: err.message });
+  }
+});
 
-    if(!name || !email || !password || !role){
-        return res.status(400).json({error: 'Please fill all the required forms'});
-    }//ignored the role if statement cuz the user chooses from the two options, it's not custom
-    if(password.length < 8){
-        return res.status(400).json({error: 'Password must be at least 8 character'})
+app.post('/api/register', async (req, res) => {
+  const { name, email, password, role } = req.body || {};
+
+  if (!name || !email || !password || !role) {
+    return res.status(400).json({ error: 'Please fill all the required fields' });
+  }
+
+  if (password.length < 8) {
+    return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  }
+
+  const cleanName = name.trim();
+  const cleanEmail = email.trim().toLowerCase();
+
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [result] = await conn.execute(
+      'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+      [cleanName, cleanEmail, password, role]
+    );
+    const userId = result.insertId;
+
+    if (role === 'client') {
+      await conn.execute('INSERT INTO client (user_id) VALUES (?)', [userId]);
+    } else {
+      await conn.execute('INSERT INTO freelancer (user_id) VALUES (?)', [userId]);
     }
 
+    await conn.commit();
+
     return res.status(201).json({
-        message: 'Valid input',
-        user:{
-            name: name.trim(),
-            email: email.trim().toLowerCase(),
-            role,
-        },
+      message: 'Account created',
+      user: {
+        id: userId,
+        name: cleanName,
+        email: cleanEmail,
+        role,
+      },
     });
-    });
-app.post('/api/login', (req, res) => {
+  } catch (err) {
+    if (conn) await conn.rollback();
+
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'An account with this email already exists' });
+    }
+
+    console.error('Register error:', err);
+    return res.status(500).json({ error: 'Could not create account' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.post('/api/login', async (req, res) => {
   const { email, password } = req.body || {};
 
   if (!email || !password) {
     return res.status(400).json({ error: 'Email and password are required' });
   }
 
-  return res.status(200).json({
-    message: 'Login input valid',
-    email: email.trim().toLowerCase(),
-  });
-});
+  const cleanEmail = email.trim().toLowerCase();
 
-const uploadDir = path.join(__dirname, 'uploads'); //Automatic upload
-fs.mkdirSync(uploadDir, { recursive: true });
+  try {
+    const [rows] = await db.execute(
+      'SELECT id, name, email, password_hash, role FROM users WHERE email = ?',
+      [cleanEmail]
+    );
 
-const ALLOWED_EXTENSIONS = ['.pdf', '.zip', '.docx', '.txt', '.png', '.jpg', '.jpeg']; //Allow these kind of file
+    if (rows.length === 0) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
 
-const storage = multer.diskStorage({ //where the uploaded files go and are named
-  destination: (req, file, cb) => {
-    cb(null, uploadDir);
-  },
-  filename: (req, file, cb) => {
-    const ext = path.extname(file.originalname).toLowerCase();
-    const safeName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
-    cb(null, safeName);
-  },
-});
+    const row = rows[0];
 
-function fileFilter(req, file, cb) { //rejects diallowed file types
-  const ext = path.extname(file.originalname).toLowerCase();
-  if (ALLOWED_EXTENSIONS.includes(ext)) {
-    cb(null, true);
-  } else {
-    cb(new Error('Only PDF, ZIP, DOCX, TXT, PNG, or JPG files are allowed'));
+    if (row.password_hash !== password) {
+      return res.status(401).json({ error: 'Invalid email or password' });
+    }
+
+    return res.status(200).json({
+      message: 'Login successful',
+      user: {
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        role: row.role,
+      },
+    });
+  } catch (err) {
+    console.error('Login error:', err);
+    return res.status(500).json({ error: 'Could not log in' });
   }
-}
-
-const upload = multer({ // combine storage, filter, and limit sze to 10MB
-  storage,
-  fileFilter,
-  limits: { fileSize: 10 * 1024 * 1024 },
 });
 
 app.post('/api/milestones/:id/submissions', (req, res) => { //Unfinished/mysql and upload endpoint

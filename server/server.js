@@ -876,6 +876,51 @@ app.post('/api/milestones/:id/reviews', async (req, res) => {
   }
 });
 
+app.get('/api/submissions/:id/download', async (req, res) => {
+  const submissionId = Number(req.params.id);
+
+  if (!Number.isInteger(submissionId) || submissionId <= 0) {
+    return res.status(400).json({ error: 'Invalid submission ID' });
+  }
+
+  try {
+    const [rows] = await db.execute(
+      'SELECT id, original_name, saved_filename FROM work_submission WHERE id = ?',
+      [submissionId]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'Submission not found' });
+    }
+
+    const submission = rows[0];
+    const safeSavedName = path.basename(submission.saved_filename);
+    const resolvedUploadDir = path.resolve(uploadDir);
+    const filePath = path.resolve(resolvedUploadDir, safeSavedName);
+
+    if (!filePath.startsWith(resolvedUploadDir + path.sep)) {
+      return res.status(400).json({ error: 'Invalid file path' });
+    }
+
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Uploaded file not found on disk' });
+    }
+
+    const downloadName = path.basename(submission.original_name || safeSavedName);
+
+    return res.download(filePath, downloadName, (err) => {
+      if (err && !res.headersSent) {
+        console.error('Download file error:', err);
+        return res.status(err.code === 'ENOENT' ? 404 : 500).json({
+          error: 'Could not download file',
+        });
+      }
+    });
+  } catch (err) {
+    console.error('Fetch submission download error:', err);
+    return res.status(500).json({ error: 'Could not download file' });
+  }
+});
 
 app.listen(3000, () => {
     console.log('Server running okay on 3000');

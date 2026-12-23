@@ -218,7 +218,7 @@ app.get('/api/me', requireAuth, async (req, res) => {
   }
 });
 
-app.get('/api/freelancers', async (req, res) => {
+app.get('/api/freelancers', requireAuth, requireRole('client'), async (req, res) => {
   try {
     const [rows] = await db.execute(
       `SELECT u.id, u.name, u.email
@@ -233,7 +233,10 @@ app.get('/api/freelancers', async (req, res) => {
   }
 });
 
-app.get('/api/projects', async (req, res) => {
+app.get('/api/projects', requireAuth, async (req, res) => {
+  const ownerColumn =
+    req.user.role === 'client' ? 'p.client_id' : 'p.freelancer_id';
+
   try {
     const [rows] = await db.execute(
       `SELECT
@@ -243,14 +246,17 @@ app.get('/api/projects', async (req, res) => {
          p.status,
          p.created_at,
          p.client_id,
-         cu.name AS client_name,
+         c_user.name AS client_name,
          p.freelancer_id,
-         fu.name AS freelancer_name
+         f_user.name AS freelancer_name
        FROM project p
-       JOIN users cu ON cu.id = p.client_id
-       JOIN users fu ON fu.id = p.freelancer_id
-       ORDER BY p.created_at DESC`
+       JOIN users c_user ON c_user.id = p.client_id
+       JOIN users f_user ON f_user.id = p.freelancer_id
+       WHERE ${ownerColumn} = ?
+       ORDER BY p.created_at DESC, p.id DESC`,
+      [req.user.id]
     );
+
     return res.json(rows);
   } catch (err) {
     console.error('Fetch projects error:', err);
@@ -258,20 +264,21 @@ app.get('/api/projects', async (req, res) => {
   }
 });
 
-app.post('/api/projects', async (req, res) => {
-  const { title, description, clientId, freelancerId } = req.body || {};
+app.post('/api/projects', requireAuth, requireRole('client'), async (req, res) => {
+  const { title, description, freelancerId } = req.body || {};
+  const clientId = req.user.id;
 
-  if (!title || !title.trim() || !clientId || !freelancerId) {
+  if (!title || !title.trim() || !freelancerId) {
     return res.status(400).json({
-      error: 'title, clientId, and freelancerId are required',
+      error: 'title and freelancerId are required',
     });
   }
 
   const cId = Number(clientId);
   const fId = Number(freelancerId);
 
-  if (!Number.isInteger(cId) || cId <= 0 || !Number.isInteger(fId) || fId <= 0) {
-    return res.status(400).json({ error: 'clientId and freelancerId must be valid IDs' });
+  if (!Number.isInteger(fId) || fId <= 0) {
+    return res.status(400).json({ error: 'freelancerId must be a valid ID' });
   }
 
   const cleanTitle = title.trim();
@@ -302,7 +309,7 @@ app.post('/api/projects', async (req, res) => {
   }
 });
 
-app.get('/api/projects/:id', async (req, res) => {
+app.get('/api/projects/:id', requireAuth, async (req, res) => {
   const projectId = Number(req.params.id);
 
   if (!Number.isInteger(projectId) || projectId <= 0) {
@@ -330,6 +337,11 @@ app.get('/api/projects/:id', async (req, res) => {
 
     if (projectRows.length === 0) {
       return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const project = projectRows[0];
+    if (project.client_id !== req.user.id && project.freelancer_id !== req.user.id) {
+      return res.status(403).json({ error: 'You do not have access to this project' });
     }
 
     const [milestones] = await db.execute(
@@ -371,7 +383,7 @@ app.get('/api/projects/:id', async (req, res) => {
   }
 });
 
-app.post('/api/projects/:id/milestones', async (req, res) => {
+app.post('/api/projects/:id/milestones', requireAuth, requireRole('client'), async (req, res) => {
   const projectId = Number(req.params.id);
 
   if (!Number.isInteger(projectId) || projectId <= 0) {
@@ -413,6 +425,20 @@ app.post('/api/projects/:id/milestones', async (req, res) => {
   const cleanDescription = typeof description === 'string' ? description.trim() : '';
 
   try {
+    const [projectRows] = await db.execute(
+      'SELECT id, client_id FROM project WHERE id = ?',
+      [projectId]
+    );
+
+    if (projectRows.length === 0) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    if (projectRows[0].client_id !== req.user.id) {
+      return res.status(403).json({
+        error: 'Only the project client can create milestones',
+      });
+    }
     const [result] = await db.execute(
       'INSERT INTO milestone (project_id, title, description, amount, due_date) VALUES (?, ?, ?, ?, ?)',
       [projectId, cleanTitle, cleanDescription, cleanAmount, cleanDueDate]
@@ -439,7 +465,7 @@ app.post('/api/projects/:id/milestones', async (req, res) => {
   }
 });
 
-app.post('/api/milestones/:id/fund', async (req, res) => {
+app.post('/api/milestones/:id/fund', requireAuth, requireRole('client'), async (req, res) => {
   const milestoneId = Number(req.params.id);
 
   if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
@@ -452,23 +478,27 @@ app.post('/api/milestones/:id/fund', async (req, res) => {
     await conn.beginTransaction();
 
     const [milestoneRows] = await conn.execute(
-      'SELECT id, project_id, amount, status FROM milestone WHERE id = ? FOR UPDATE',
-      [milestoneId]
-    );
+  `SELECT m.id, m.project_id, m.amount, m.status, p.client_id
+   FROM milestone m
+   JOIN project p ON p.id = m.project_id
+   WHERE m.id = ?
+   FOR UPDATE`,
+  [milestoneId]
+);
 
-    if (milestoneRows.length === 0) {
-      await conn.rollback();
-      return res.status(404).json({ error: 'Milestone not found' });
-    }
+if (milestoneRows.length === 0) {
+  await conn.rollback();
+  return res.status(404).json({ error: 'Milestone not found' });
+}
 
-    const milestone = milestoneRows[0];
+const milestone = milestoneRows[0];
 
-    if (milestone.status !== 'Pending') {
-      await conn.rollback();
-      return res.status(409).json({
-        error: `Milestone cannot be funded because its status is '${milestone.status}'`,
-      });
-    }
+if (milestone.client_id !== req.user.id) {
+  await conn.rollback();
+  return res.status(403).json({
+    error: 'Only the project client can fund this milestone',
+  });
+}
 
     const [escrowResult] = await conn.execute(
       `INSERT INTO escrow_payment (milestone_id, amount, status, funded_at)
@@ -553,7 +583,7 @@ function removeUploadedFile(file) {
   }
 }
 
-app.post('/api/milestones/:id/submissions', (req, res) => {
+app.post('/api/milestones/:id/submissions', requireAuth, requireRole('freelancer'), (req, res) => {
   const milestoneId = Number(req.params.id);
 
   if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
@@ -574,8 +604,8 @@ app.post('/api/milestones/:id/submissions', (req, res) => {
       return res.status(400).json({ error: 'Please attach a file' });
     }
 
-    const { freelancerId, notes } = req.body || {};
-    const fId = Number(freelancerId);
+    const { notes } = req.body || {};
+    const fId = req.user.id;
 
     if (!Number.isInteger(fId) || fId <= 0) {
       removeUploadedFile(req.file);
@@ -667,19 +697,15 @@ app.post('/api/milestones/:id/submissions', (req, res) => {
   });
 });
 
-app.post('/api/projects/:id/time-entries', async (req, res) => {
+app.post('/api/projects/:id/time-entries', requireAuth, requireRole('freelancer'), async (req, res) => {
   const projectId = Number(req.params.id);
 
   if (!Number.isInteger(projectId) || projectId <= 0) {
     return res.status(400).json({ error: 'Invalid project ID' });
   }
 
-  const { freelancerId, hours, description, workDate } = req.body || {};
-  const fId = Number(freelancerId);
-
-  if (!Number.isInteger(fId) || fId <= 0) {
-    return res.status(400).json({ error: 'A valid freelancerId is required' });
-  }
+  const { hours, description, workDate } = req.body || {};
+  const fId = req.user.id;
 
   if (hours === undefined || hours === null || hours === '') {
     return res.status(400).json({ error: 'hours is required' });
@@ -748,7 +774,7 @@ app.post('/api/projects/:id/time-entries', async (req, res) => {
   }
 });
 
-app.get('/api/milestones/:id/submissions', async (req, res) => {
+app.get('/api/milestones/:id/submissions', requireAuth, async (req, res) => {
   const milestoneId = Number(req.params.id);
 
   if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
@@ -757,13 +783,25 @@ app.get('/api/milestones/:id/submissions', async (req, res) => {
 
   try {
     const [milestoneRows] = await db.execute(
-      'SELECT id FROM milestone WHERE id = ?',
-      [milestoneId]
+      `SELECT m.id, p.client_id, p.freelancer_id
+       FROM milestone m
+       JOIN project p ON p.id = m.project_id
+       WHERE m.id = ?`,
+     [milestoneId]
     );
 
     if (milestoneRows.length === 0) {
       return res.status(404).json({ error: 'Milestone not found' });
     }
+
+    const milestone = milestoneRows[0];
+      if (
+        milestone.client_id !== req.user.id &&
+        milestone.freelancer_id !== req.user.id
+      ) {
+        return res.status(403).json({ error: 'You do not have access to this milestone' });
+      }
+    
 
     const [rows] = await db.execute(
       `SELECT
@@ -790,7 +828,7 @@ app.get('/api/milestones/:id/submissions', async (req, res) => {
   }
 });
 
-app.get('/api/milestones/:id/reviews', async (req, res) => {
+app.get('/api/milestones/:id/reviews', requireAuth, async (req, res) => {
   const milestoneId = Number(req.params.id);
 
   if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
@@ -799,12 +837,23 @@ app.get('/api/milestones/:id/reviews', async (req, res) => {
 
   try {
     const [milestoneRows] = await db.execute(
-      'SELECT id FROM milestone WHERE id = ?',
+      `SELECT m.id, p.client_id, p.freelancer_id
+       FROM milestone m
+       JOIN project p ON p.id = m.project_id
+       WHERE m.id = ?`,
       [milestoneId]
     );
 
     if (milestoneRows.length === 0) {
       return res.status(404).json({ error: 'Milestone not found' });
+    }
+
+    const milestone = milestoneRows[0];
+    if (
+      milestone.client_id !== req.user.id &&
+      milestone.freelancer_id !== req.user.id
+    ) {
+      return res.status(403).json({ error: 'You do not have access to this milestone' });
     }
 
     const [rows] = await db.execute(
@@ -830,19 +879,15 @@ app.get('/api/milestones/:id/reviews', async (req, res) => {
   }
 });
 
-app.post('/api/milestones/:id/reviews', async (req, res) => {
+app.post('/api/milestones/:id/reviews', requireAuth, requireRole('client'), async (req, res) => {
   const milestoneId = Number(req.params.id);
 
   if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
     return res.status(400).json({ error: 'Invalid milestone ID' });
   }
 
-  const { clientId, decision, feedback } = req.body || {};
-  const cId = Number(clientId);
-
-  if (!Number.isInteger(cId) || cId <= 0) {
-    return res.status(400).json({ error: 'A valid clientId is required' });
-  }
+  const { decision, feedback } = req.body || {};
+  const cId = req.user.id;
 
   if (decision !== 'Approved' && decision !== 'Revision Requested') {
     return res.status(400).json({
@@ -962,7 +1007,7 @@ app.post('/api/milestones/:id/reviews', async (req, res) => {
   }
 });
 
-app.get('/api/submissions/:id/download', async (req, res) => {
+app.get('/api/submissions/:id/download', requireAuth, async (req, res) => {
   const submissionId = Number(req.params.id);
 
   if (!Number.isInteger(submissionId) || submissionId <= 0) {
@@ -971,7 +1016,11 @@ app.get('/api/submissions/:id/download', async (req, res) => {
 
   try {
     const [rows] = await db.execute(
-      'SELECT id, original_name, saved_filename FROM work_submission WHERE id = ?',
+      `SELECT ws.id, ws.original_name, ws.saved_filename, p.client_id, p.freelancer_id
+       FROM work_submission ws
+       JOIN milestone m ON m.id = ws.milestone_id
+       JOIN project p ON p.id = m.project_id
+       WHERE ws.id = ?`,
       [submissionId]
     );
 
@@ -980,6 +1029,12 @@ app.get('/api/submissions/:id/download', async (req, res) => {
     }
 
     const submission = rows[0];
+    if (
+      submission.client_id !== req.user.id &&
+      submission.freelancer_id !== req.user.id
+    ) {
+      return res.status(403).json({ error: 'You do not have access to this file' });
+    }
     const safeSavedName = path.basename(submission.saved_filename);
     const resolvedUploadDir = path.resolve(uploadDir);
     const filePath = path.resolve(resolvedUploadDir, safeSavedName);

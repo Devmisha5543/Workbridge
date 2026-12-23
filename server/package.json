@@ -1,2 +1,0 @@
-{ "name": "workbridge-server", "private": true, "scripts": { "start": "node server.js" },
-  "dependencies": { "bcryptjs": "^2.4.3", "express": "^5.1.0", "jsonwebtoken": "^9.0.2", "multer": "^2.0.2", "mysql2": "^3.11.0" } }

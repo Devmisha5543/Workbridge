@@ -15,6 +15,7 @@ const db = mysql.createPool({ //how the server connects with the db
   port: Number(process.env.DB_PORT) || 3306,
   waitForConnections: true,
   connectionLimit: 10,
+  dateStrings: ['DATE'],
 });
 
 app.get('/api/health', (req, res) => { //get request route
@@ -41,6 +42,10 @@ app.post('/api/register', async (req, res) => {
   if (password.length < 8) {
     return res.status(400).json({ error: 'Password must be at least 8 characters' });
   }
+
+  if (role !== 'client' && role !== 'freelancer') {
+  return res.status(400).json({ error: "role must be 'client' or 'freelancer'" });
+}
 
   const cleanName = name.trim();
   const cleanEmail = email.trim().toLowerCase();
@@ -280,8 +285,196 @@ app.get('/api/projects/:id', async (req, res) => {
   }
 });
 
-app.post('/api/milestones/:id/submissions', (req, res) => { //Unfinished/mysql and upload endpoint
-  upload.single('file')(req, res, (err) => {
+app.post('/api/projects/:id/milestones', async (req, res) => {
+  const projectId = Number(req.params.id);
+
+  if (!Number.isInteger(projectId) || projectId <= 0) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  const { title, description, amount, dueDate } = req.body || {};
+
+  if (
+    typeof title !== 'string' ||
+    !title.trim() ||
+    amount === undefined ||
+    amount === null ||
+    amount === ''
+  ) {
+    return res.status(400).json({ error: 'title and amount are required' });
+  }
+
+  const parsedAmount = Number(amount);
+  if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+    return res.status(400).json({ error: 'amount must be a positive number' });
+  }
+
+  const cleanAmount = parsedAmount.toFixed(2);
+  if (Number(cleanAmount) <= 0 || Number(cleanAmount) > 99999999.99) {
+    return res.status(400).json({ error: 'amount must be between 0.01 and 99999999.99' });
+  }
+
+  let cleanDueDate = null;
+  if (dueDate !== undefined && dueDate !== null && String(dueDate).trim() !== '') {
+    const trimmedDate = String(dueDate).trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+      return res.status(400).json({ error: 'dueDate must use YYYY-MM-DD format' });
+    }
+    cleanDueDate = trimmedDate;
+  }
+
+  const cleanTitle = title.trim();
+  const cleanDescription = typeof description === 'string' ? description.trim() : '';
+
+  try {
+    const [result] = await db.execute(
+      'INSERT INTO milestone (project_id, title, description, amount, due_date) VALUES (?, ?, ?, ?, ?)',
+      [projectId, cleanTitle, cleanDescription, cleanAmount, cleanDueDate]
+    );
+
+    return res.status(201).json({
+      id: result.insertId,
+      project_id: projectId,
+      title: cleanTitle,
+      description: cleanDescription,
+      amount: cleanAmount,
+      due_date: cleanDueDate,
+      status: 'Pending',
+    });
+  } catch (err) {
+    if (err.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+    if (err.code === 'ER_TRUNCATED_WRONG_VALUE' || err.code === 'ER_WRONG_VALUE') {
+      return res.status(400).json({ error: 'dueDate is not a valid calendar date' });
+    }
+    console.error('Create milestone error:', err);
+    return res.status(500).json({ error: 'Could not create milestone' });
+  }
+});
+
+app.post('/api/milestones/:id/fund', async (req, res) => {
+  const milestoneId = Number(req.params.id);
+
+  if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
+    return res.status(400).json({ error: 'Invalid milestone ID' });
+  }
+
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [milestoneRows] = await conn.execute(
+      'SELECT id, project_id, amount, status FROM milestone WHERE id = ? FOR UPDATE',
+      [milestoneId]
+    );
+
+    if (milestoneRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Milestone not found' });
+    }
+
+    const milestone = milestoneRows[0];
+
+    if (milestone.status !== 'Pending') {
+      await conn.rollback();
+      return res.status(409).json({
+        error: `Milestone cannot be funded because its status is '${milestone.status}'`,
+      });
+    }
+
+    const [escrowResult] = await conn.execute(
+      `INSERT INTO escrow_payment (milestone_id, amount, status, funded_at)
+       VALUES (?, ?, 'Funded', NOW())`,
+      [milestoneId, milestone.amount]
+    );
+
+    await conn.execute(
+      "UPDATE milestone SET status = 'Funded' WHERE id = ?",
+      [milestoneId]
+    );
+
+    await conn.commit();
+
+    return res.status(200).json({
+      message: 'Milestone funded',
+      milestone_id: milestoneId,
+      project_id: milestone.project_id,
+      escrow_id: escrowResult.insertId,
+      amount: milestone.amount,
+      status: 'Funded',
+      escrow_status: 'Funded',
+    });
+  } catch (err) {
+    if (conn) await conn.rollback();
+
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'This milestone has already been funded' });
+    }
+
+    console.error('Fund milestone error:', err);
+    return res.status(500).json({ error: 'Could not fund milestone' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+const uploadDir = path.join(__dirname, 'uploads');
+fs.mkdirSync(uploadDir, { recursive: true });
+
+const allowedExtensions = new Set([
+  '.pdf',
+  '.doc',
+  '.docx',
+  '.txt',
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.zip',
+]);
+
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, uploadDir);
+  },
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    const uniqueName = `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`;
+    cb(null, uniqueName);
+  },
+});
+
+const fileFilter = (req, file, cb) => {
+  const ext = path.extname(file.originalname).toLowerCase();
+  if (allowedExtensions.has(ext)) {
+    return cb(null, true);
+  }
+  return cb(
+    new Error('Unsupported file type. Allowed: pdf, doc, docx, txt, png, jpg, jpeg, zip')
+  );
+};
+
+const upload = multer({
+  storage,
+  fileFilter,
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
+
+function removeUploadedFile(file) {
+  if (file && file.path) {
+    fs.unlink(file.path, () => {});
+  }
+}
+
+app.post('/api/milestones/:id/submissions', (req, res) => {
+  const milestoneId = Number(req.params.id);
+
+  if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
+    return res.status(400).json({ error: 'Invalid milestone ID' });
+  }
+
+  upload.single('file')(req, res, async (err) => {
     if (err instanceof multer.MulterError) {
       if (err.code === 'LIMIT_FILE_SIZE') {
         return res.status(400).json({ error: 'File must be 10 MB or smaller' });
@@ -295,17 +488,179 @@ app.post('/api/milestones/:id/submissions', (req, res) => { //Unfinished/mysql a
       return res.status(400).json({ error: 'Please attach a file' });
     }
 
-    return res.status(201).json({
-      message: 'File uploaded',
-      milestoneId: Number(req.params.id),
-      originalName: req.file.originalname,
-      savedAs: req.file.filename,
-      size: req.file.size,
-    });
+    const { freelancerId, notes } = req.body || {};
+    const fId = Number(freelancerId);
+
+    if (!Number.isInteger(fId) || fId <= 0) {
+      removeUploadedFile(req.file);
+      return res.status(400).json({ error: 'A valid freelancerId is required' });
+    }
+
+    const cleanNotes = typeof notes === 'string' ? notes.trim() : '';
+
+    let conn;
+    try {
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+
+      const [milestoneRows] = await conn.execute(
+        `SELECT m.id, m.project_id, m.status, p.freelancer_id
+         FROM milestone m
+         JOIN project p ON p.id = m.project_id
+         WHERE m.id = ?
+         FOR UPDATE`,
+        [milestoneId]
+      );
+
+      if (milestoneRows.length === 0) {
+        await conn.rollback();
+        removeUploadedFile(req.file);
+        return res.status(404).json({ error: 'Milestone not found' });
+      }
+
+      const milestone = milestoneRows[0];
+
+      if (milestone.freelancer_id !== fId) {
+        await conn.rollback();
+        removeUploadedFile(req.file);
+        return res.status(403).json({
+          error: 'Only the assigned freelancer can submit work for this milestone',
+        });
+      }
+
+      if (milestone.status !== 'Funded' && milestone.status !== 'Revision Requested') {
+        await conn.rollback();
+        removeUploadedFile(req.file);
+        return res.status(409).json({
+          error: `Cannot submit work while milestone status is '${milestone.status}'`,
+        });
+      }
+
+      const [result] = await conn.execute(
+        `INSERT INTO work_submission
+           (milestone_id, freelancer_id, original_name, saved_filename, file_size, notes)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [
+          milestoneId,
+          fId,
+          req.file.originalname,
+          req.file.filename,
+          req.file.size,
+          cleanNotes || null,
+        ]
+      );
+
+      await conn.execute(
+        "UPDATE milestone SET status = 'Submitted' WHERE id = ?",
+        [milestoneId]
+      );
+
+      await conn.commit();
+
+      return res.status(201).json({
+        message: 'Work submitted',
+        submission: {
+          id: result.insertId,
+          milestone_id: milestoneId,
+          freelancer_id: fId,
+          original_name: req.file.originalname,
+          saved_filename: req.file.filename,
+          file_size: req.file.size,
+          notes: cleanNotes || null,
+        },
+        milestone_status: 'Submitted',
+      });
+    } catch (dbErr) {
+      if (conn) await conn.rollback();
+      removeUploadedFile(req.file);
+      console.error('Submission error:', dbErr);
+      return res.status(500).json({ error: 'Could not save submission' });
+    } finally {
+      if (conn) conn.release();
+    }
   });
 });
 
+app.post('/api/projects/:id/time-entries', async (req, res) => {
+  const projectId = Number(req.params.id);
 
+  if (!Number.isInteger(projectId) || projectId <= 0) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  const { freelancerId, hours, description, workDate } = req.body || {};
+  const fId = Number(freelancerId);
+
+  if (!Number.isInteger(fId) || fId <= 0) {
+    return res.status(400).json({ error: 'A valid freelancerId is required' });
+  }
+
+  if (hours === undefined || hours === null || hours === '') {
+    return res.status(400).json({ error: 'hours is required' });
+  }
+
+  const parsedHours = Number(hours);
+  if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
+    return res.status(400).json({ error: 'hours must be a positive number' });
+  }
+
+  const cleanHours = parsedHours.toFixed(2);
+  if (Number(cleanHours) <= 0 || Number(cleanHours) > 999.99) {
+    return res.status(400).json({ error: 'hours must be between 0.01 and 999.99' });
+  }
+
+  if (typeof description !== 'string' || !description.trim()) {
+    return res.status(400).json({ error: 'description is required' });
+  }
+
+  const cleanDescription = description.trim();
+  if (cleanDescription.length > 255) {
+    return res.status(400).json({ error: 'description must be 255 characters or fewer' });
+  }
+
+  const trimmedDate = typeof workDate === 'string' ? workDate.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+    return res.status(400).json({ error: 'workDate is required in YYYY-MM-DD format' });
+  }
+
+  try {
+    const [projectRows] = await db.execute(
+      'SELECT id, freelancer_id FROM project WHERE id = ?',
+      [projectId]
+    );
+
+    if (projectRows.length === 0) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    if (projectRows[0].freelancer_id !== fId) {
+      return res.status(403).json({
+        error: 'Only the assigned freelancer can log time on this project',
+      });
+    }
+
+    const [result] = await db.execute(
+      `INSERT INTO time_entry (project_id, freelancer_id, hours, description, work_date)
+       VALUES (?, ?, ?, ?, ?)`,
+      [projectId, fId, cleanHours, cleanDescription, trimmedDate]
+    );
+
+    return res.status(201).json({
+      id: result.insertId,
+      project_id: projectId,
+      freelancer_id: fId,
+      hours: cleanHours,
+      description: cleanDescription,
+      work_date: trimmedDate,
+    });
+  } catch (err) {
+    if (err.code === 'ER_TRUNCATED_WRONG_VALUE' || err.code === 'ER_WRONG_VALUE') {
+      return res.status(400).json({ error: 'workDate is not a valid calendar date' });
+    }
+    console.error('Create time entry error:', err);
+    return res.status(500).json({ error: 'Could not log time entry' });
+  }
+});
 
 
 app.listen(3000, () => {

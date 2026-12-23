@@ -127,6 +127,159 @@ app.post('/api/login', async (req, res) => {
   }
 });
 
+app.get('/api/freelancers', async (req, res) => {
+  try {
+    const [rows] = await db.execute(
+      `SELECT u.id, u.name, u.email
+       FROM freelancer f
+       JOIN users u ON u.id = f.user_id
+       ORDER BY u.name ASC`
+    );
+    return res.json(rows);
+  } catch (err) {
+    console.error('Fetch freelancers error:', err);
+    return res.status(500).json({ error: 'Could not load freelancers' });
+  }
+});
+
+app.get('/api/projects', async (req, res) => {
+  try {
+    const [rows] = await db.execute(
+      `SELECT
+         p.id,
+         p.title,
+         p.description,
+         p.status,
+         p.created_at,
+         p.client_id,
+         cu.name AS client_name,
+         p.freelancer_id,
+         fu.name AS freelancer_name
+       FROM project p
+       JOIN users cu ON cu.id = p.client_id
+       JOIN users fu ON fu.id = p.freelancer_id
+       ORDER BY p.created_at DESC`
+    );
+    return res.json(rows);
+  } catch (err) {
+    console.error('Fetch projects error:', err);
+    return res.status(500).json({ error: 'Could not load projects' });
+  }
+});
+
+app.post('/api/projects', async (req, res) => {
+  const { title, description, clientId, freelancerId } = req.body || {};
+
+  if (!title || !title.trim() || !clientId || !freelancerId) {
+    return res.status(400).json({
+      error: 'title, clientId, and freelancerId are required',
+    });
+  }
+
+  const cId = Number(clientId);
+  const fId = Number(freelancerId);
+
+  if (!Number.isInteger(cId) || cId <= 0 || !Number.isInteger(fId) || fId <= 0) {
+    return res.status(400).json({ error: 'clientId and freelancerId must be valid IDs' });
+  }
+
+  const cleanTitle = title.trim();
+  const cleanDescription = (description || '').trim();
+
+  try {
+    const [result] = await db.execute(
+      'INSERT INTO project (client_id, freelancer_id, title, description) VALUES (?, ?, ?, ?)',
+      [cId, fId, cleanTitle, cleanDescription]
+    );
+
+    return res.status(201).json({
+      id: result.insertId,
+      title: cleanTitle,
+      description: cleanDescription,
+      client_id: cId,
+      freelancer_id: fId,
+      status: 'In Progress',
+    });
+  } catch (err) {
+    if (err.code === 'ER_NO_REFERENCED_ROW_2') {
+      return res.status(400).json({
+        error: 'clientId must be a registered client and freelancerId must be a registered freelancer',
+      });
+    }
+    console.error('Create project error:', err);
+    return res.status(500).json({ error: 'Could not create project' });
+  }
+});
+
+app.get('/api/projects/:id', async (req, res) => {
+  const projectId = Number(req.params.id);
+
+  if (!Number.isInteger(projectId) || projectId <= 0) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+
+  try {
+    const [projectRows] = await db.execute(
+      `SELECT
+         p.id,
+         p.title,
+         p.description,
+         p.status,
+         p.created_at,
+         p.client_id,
+         cu.name AS client_name,
+         p.freelancer_id,
+         fu.name AS freelancer_name
+       FROM project p
+       JOIN users cu ON cu.id = p.client_id
+       JOIN users fu ON fu.id = p.freelancer_id
+       WHERE p.id = ?`,
+      [projectId]
+    );
+
+    if (projectRows.length === 0) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+
+    const [milestones] = await db.execute(
+      `SELECT
+         m.id,
+         m.project_id,
+         m.title,
+         m.description,
+         m.amount,
+         m.due_date,
+         m.status,
+         m.created_at,
+         e.status AS escrow_status,
+         e.funded_at,
+         e.released_at
+       FROM milestone m
+       LEFT JOIN escrow_payment e ON e.milestone_id = m.id
+       WHERE m.project_id = ?
+       ORDER BY m.id ASC`,
+      [projectId]
+    );
+
+    const [timeEntries] = await db.execute(
+      `SELECT id, project_id, freelancer_id, hours, description, work_date, created_at
+       FROM time_entry
+       WHERE project_id = ?
+       ORDER BY work_date DESC, id DESC`,
+      [projectId]
+    );
+
+    return res.json({
+      ...projectRows[0],
+      milestones,
+      timeEntries,
+    });
+  } catch (err) {
+    console.error('Fetch single project error:', err);
+    return res.status(500).json({ error: 'Could not load project' });
+  }
+});
+
 app.post('/api/milestones/:id/submissions', (req, res) => { //Unfinished/mysql and upload endpoint
   upload.single('file')(req, res, (err) => {
     if (err instanceof multer.MulterError) {

@@ -662,6 +662,220 @@ app.post('/api/projects/:id/time-entries', async (req, res) => {
   }
 });
 
+app.get('/api/milestones/:id/submissions', async (req, res) => {
+  const milestoneId = Number(req.params.id);
+
+  if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
+    return res.status(400).json({ error: 'Invalid milestone ID' });
+  }
+
+  try {
+    const [milestoneRows] = await db.execute(
+      'SELECT id FROM milestone WHERE id = ?',
+      [milestoneId]
+    );
+
+    if (milestoneRows.length === 0) {
+      return res.status(404).json({ error: 'Milestone not found' });
+    }
+
+    const [rows] = await db.execute(
+      `SELECT
+         ws.id,
+         ws.milestone_id,
+         ws.freelancer_id,
+         u.name AS freelancer_name,
+         ws.original_name,
+         ws.saved_filename,
+         ws.file_size,
+         ws.notes,
+         ws.submitted_at
+       FROM work_submission ws
+       JOIN users u ON u.id = ws.freelancer_id
+       WHERE ws.milestone_id = ?
+       ORDER BY ws.submitted_at DESC, ws.id DESC`,
+      [milestoneId]
+    );
+
+    return res.json(rows);
+  } catch (err) {
+    console.error('Fetch submissions error:', err);
+    return res.status(500).json({ error: 'Could not load submissions' });
+  }
+});
+
+app.get('/api/milestones/:id/reviews', async (req, res) => {
+  const milestoneId = Number(req.params.id);
+
+  if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
+    return res.status(400).json({ error: 'Invalid milestone ID' });
+  }
+
+  try {
+    const [milestoneRows] = await db.execute(
+      'SELECT id FROM milestone WHERE id = ?',
+      [milestoneId]
+    );
+
+    if (milestoneRows.length === 0) {
+      return res.status(404).json({ error: 'Milestone not found' });
+    }
+
+    const [rows] = await db.execute(
+      `SELECT
+         r.id,
+         r.milestone_id,
+         r.client_id,
+         u.name AS client_name,
+         r.decision,
+         r.feedback,
+         r.created_at
+       FROM review r
+       JOIN users u ON u.id = r.client_id
+       WHERE r.milestone_id = ?
+       ORDER BY r.created_at DESC, r.id DESC`,
+      [milestoneId]
+    );
+
+    return res.json(rows);
+  } catch (err) {
+    console.error('Fetch reviews error:', err);
+    return res.status(500).json({ error: 'Could not load reviews' });
+  }
+});
+
+app.post('/api/milestones/:id/reviews', async (req, res) => {
+  const milestoneId = Number(req.params.id);
+
+  if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
+    return res.status(400).json({ error: 'Invalid milestone ID' });
+  }
+
+  const { clientId, decision, feedback } = req.body || {};
+  const cId = Number(clientId);
+
+  if (!Number.isInteger(cId) || cId <= 0) {
+    return res.status(400).json({ error: 'A valid clientId is required' });
+  }
+
+  if (decision !== 'Approved' && decision !== 'Revision Requested') {
+    return res.status(400).json({
+      error: "decision must be 'Approved' or 'Revision Requested'",
+    });
+  }
+
+  const cleanFeedback = typeof feedback === 'string' ? feedback.trim() : '';
+
+  if (decision === 'Revision Requested' && !cleanFeedback) {
+    return res.status(400).json({
+      error: 'feedback is required when requesting a revision',
+    });
+  }
+
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+
+    const [milestoneRows] = await conn.execute(
+      `SELECT m.id, m.project_id, m.status, p.client_id
+       FROM milestone m
+       JOIN project p ON p.id = m.project_id
+       WHERE m.id = ?
+       FOR UPDATE`,
+      [milestoneId]
+    );
+
+    if (milestoneRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Milestone not found' });
+    }
+
+    const milestone = milestoneRows[0];
+
+    if (milestone.client_id !== cId) {
+      await conn.rollback();
+      return res.status(403).json({
+        error: 'Only the project client can review this milestone',
+      });
+    }
+
+    if (milestone.status !== 'Submitted') {
+      await conn.rollback();
+      return res.status(409).json({
+        error: `Cannot review milestone while its status is '${milestone.status}'`,
+      });
+    }
+
+    let escrowStatus = null;
+
+    if (decision === 'Approved') {
+      const [escrowRows] = await conn.execute(
+        'SELECT id, status FROM escrow_payment WHERE milestone_id = ? FOR UPDATE',
+        [milestoneId]
+      );
+
+      if (escrowRows.length === 0 || escrowRows[0].status !== 'Funded') {
+        await conn.rollback();
+        return res.status(409).json({
+          error: 'Escrow must be funded before releasing payment',
+        });
+      }
+
+      escrowStatus = 'Released';
+    } else {
+      const [escrowRows] = await conn.execute(
+        'SELECT status FROM escrow_payment WHERE milestone_id = ?',
+        [milestoneId]
+      );
+
+      escrowStatus = escrowRows.length > 0 ? escrowRows[0].status : null;
+    }
+
+    const [result] = await conn.execute(
+      `INSERT INTO review (milestone_id, client_id, decision, feedback)
+       VALUES (?, ?, ?, ?)`,
+      [milestoneId, cId, decision, cleanFeedback || null]
+    );
+
+    await conn.execute(
+      'UPDATE milestone SET status = ? WHERE id = ?',
+      [decision, milestoneId]
+    );
+
+    if (decision === 'Approved') {
+      await conn.execute(
+        "UPDATE escrow_payment SET status = 'Released', released_at = NOW() WHERE milestone_id = ?",
+        [milestoneId]
+      );
+    }
+
+    await conn.commit();
+
+    return res.status(201).json({
+      message:
+        decision === 'Approved'
+          ? 'Milestone approved and escrow released'
+          : 'Revision requested',
+      review: {
+        id: result.insertId,
+        milestone_id: milestoneId,
+        client_id: cId,
+        decision,
+        feedback: cleanFeedback || null,
+      },
+      milestone_status: decision,
+      escrow_status: escrowStatus,
+    });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error('Create review error:', err);
+    return res.status(500).json({ error: 'Could not submit review' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
 
 app.listen(3000, () => {
     console.log('Server running okay on 3000');

@@ -3,7 +3,7 @@ import { apiRequest, clearToken, getToken, setToken } from './api.js'
 import { AuthForm } from './components/AuthForm.jsx'
 import { BrandMark } from './components/BrandMark.jsx'
 import { ProjectsView } from './components/ProjectsView.jsx'
-import { formatShortDate, getProjectStatusTone } from './format.js'
+import { ProjectDetailView } from './components/ProjectDetailView.jsx'
 
 function formatRoleLabel(role) {
   if (role === 'client') return 'Client'
@@ -145,8 +145,6 @@ export default function App() {
   } else if (!user) {
     content = <AuthForm onAuthSuccess={handleAuthSuccess} />
   } else {
-    const isClient = user.role === 'client'
-
     content = (
       <div className="app-shell">
         <header className="app-header">
@@ -181,75 +179,12 @@ export default function App() {
 
         <main id="main-content" className="workspace-main">
           {selectedProject ? (
-            <div className="detail-shell">
-              <button
-                type="button"
-                className="detail-back-btn"
-                onClick={() => setSelectedProject(null)}
-              >
-                <svg
-                  width="16"
-                  height="16"
-                  viewBox="0 0 16 16"
-                  fill="none"
-                  aria-hidden="true"
-                  focusable="false"
-                >
-                  <path
-                    d="M10 3.5L5.5 8L10 12.5"
-                    stroke="currentColor"
-                    strokeWidth="1.5"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-                <span>Back to projects</span>
-              </button>
-
-              <header className="detail-header">
-                <div className="detail-title-row">
-                  <h1 className="workspace-heading">{selectedProject.title}</h1>
-                  <span
-                    className={`status-pill status-${getProjectStatusTone(
-                      selectedProject.status
-                    )}`}
-                  >
-                    <span className="status-dot" aria-hidden="true" />
-                    <span>{selectedProject.status}</span>
-                  </span>
-                </div>
-
-                <dl className="detail-meta">
-                  <div className="detail-meta-item">
-                    <dt>{isClient ? 'Freelancer' : 'Client'}</dt>
-                    <dd>
-                      {isClient
-                        ? selectedProject.freelancer_name
-                        : selectedProject.client_name}
-                    </dd>
-                  </div>
-                  <div className="detail-meta-item">
-                    <dt>Created</dt>
-                    <dd className="tabular-nums">
-                      {formatShortDate(selectedProject.created_at)}
-                    </dd>
-                  </div>
-                </dl>
-
-                {selectedProject.description ? (
-                  <p className="detail-description">
-                    {selectedProject.description}
-                  </p>
-                ) : null}
-              </header>
-
-              <section className="workspace-placeholder" aria-label="Project workspace status">
-                <p className="workspace-copy">
-                  Milestones, simulated escrow, deliverables, and time entries
-                  load here next.
-                </p>
-              </section>
-            </div>
+            <ProjectDetailView
+              projectId={selectedProject.id}
+              initialProject={selectedProject}
+              user={user}
+              onBack={() => setSelectedProject(null)}
+            />
           ) : (
             <ProjectsView user={user} onSelectProject={setSelectedProject} />
           )}

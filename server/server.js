@@ -3,9 +3,64 @@ const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
 const mysql = require('mysql2/promise');
+const bcrypt = require('bcryptjs');
+const jwt = require('jsonwebtoken');
+
 const app = express();
 
 app.use(express.json()); //parse req in json form
+
+const JWT_SECRET = process.env.JWT_SECRET || 'workbridge-local-dev-secret';
+if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+  throw new Error('JWT_SECRET must be set in production');
+}
+const JWT_EXPIRES_IN = '7d';
+
+function signToken(user) {
+  return jwt.sign(
+    { id: user.id, role: user.role },
+    JWT_SECRET,
+    { expiresIn: JWT_EXPIRES_IN }
+  );
+}
+
+function requireAuth(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  if (!authHeader.startsWith('Bearer ')) {
+    return res.status(401).json({ error: 'Authentication token required' });
+  }
+
+  const token = authHeader.slice(7).trim();
+  if (!token) {
+    return res.status(401).json({ error: 'Authentication token required' });
+  }
+
+  try {
+    const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+    const id = Number(payload.id);
+    const role = payload.role;
+
+    if (!Number.isInteger(id) || id <= 0 || (role !== 'client' && role !== 'freelancer')) {
+      return res.status(401).json({ error: 'Invalid token payload' });
+    }
+
+    req.user = { id, role };
+    return next();
+  } catch (err) {
+    return res.status(401).json({ error: 'Invalid or expired token' });
+  }
+}
+
+function requireRole(role) {
+  return (req, res, next) => {
+    if (!req.user || req.user.role !== role) {
+      return res.status(403).json({
+        error: `Only ${role} accounts can perform this action`,
+      });
+    }
+    return next();
+  };
+}
 
 const db = mysql.createPool({ //how the server connects with the db
   host: process.env.DB_HOST || '127.0.0.1',
@@ -22,67 +77,70 @@ app.get('/api/health', (req, res) => { //get request route
     res.json({ ok: true, message: 'API running'})
 });
 
-app.get('/api/db-test', async (req, res) => {
-  try {
-    const [rows] = await db.query('SELECT DATABASE() AS db, 1 + 1 AS result');
-    return res.json({ ok: true, data: rows[0] });
-  } catch (err) {
-    console.error('Database error:', err.message);
-    return res.status(500).json({ ok: false, error: err.message });
-  }
-});
-
 app.post('/api/register', async (req, res) => {
   const { name, email, password, role } = req.body || {};
 
-  if (!name || !email || !password || !role) {
-    return res.status(400).json({ error: 'Please fill all the required fields' });
-  }
-
-  if (password.length < 8) {
-    return res.status(400).json({ error: 'Password must be at least 8 characters' });
+  if (
+    typeof name !== 'string' ||
+    !name.trim() ||
+    typeof email !== 'string' ||
+    !email.trim() ||
+    typeof password !== 'string' ||
+    !password
+  ) {
+    return res.status(400).json({ error: 'name, email, password, and role are required' });
   }
 
   if (role !== 'client' && role !== 'freelancer') {
-  return res.status(400).json({ error: "role must be 'client' or 'freelancer'" });
-}
+    return res.status(400).json({ error: "role must be 'client' or 'freelancer'" });
+  }
 
   const cleanName = name.trim();
   const cleanEmail = email.trim().toLowerCase();
 
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Please provide a valid email address' });
+  }
+
+  if (password.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+
+  if (bcrypt.truncates(password)) {
+    return res.status(400).json({ error: 'Password must be 72 bytes or fewer' });
+  }
+
   let conn;
   try {
+    const passwordHash = await bcrypt.hash(password, 10);
+
     conn = await db.getConnection();
     await conn.beginTransaction();
 
     const [result] = await conn.execute(
       'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)',
-      [cleanName, cleanEmail, password, role]
+      [cleanName, cleanEmail, passwordHash, role]
     );
-    const userId = result.insertId;
 
-    if (role === 'client') {
-      await conn.execute('INSERT INTO client (user_id) VALUES (?)', [userId]);
-    } else {
-      await conn.execute('INSERT INTO freelancer (user_id) VALUES (?)', [userId]);
-    }
+    const userId = result.insertId;
+    const profileTable = role === 'client' ? 'client' : 'freelancer';
+    await conn.execute(`INSERT INTO ${profileTable} (user_id) VALUES (?)`, [userId]);
 
     await conn.commit();
 
+    const user = { id: userId, name: cleanName, email: cleanEmail, role };
+    const token = signToken(user);
+
     return res.status(201).json({
       message: 'Account created',
-      user: {
-        id: userId,
-        name: cleanName,
-        email: cleanEmail,
-        role,
-      },
+      token,
+      user,
     });
   } catch (err) {
     if (conn) await conn.rollback();
 
     if (err.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ error: 'An account with this email already exists' });
+      return res.status(409).json({ error: 'Email is already registered' });
     }
 
     console.error('Register error:', err);
@@ -95,8 +153,13 @@ app.post('/api/register', async (req, res) => {
 app.post('/api/login', async (req, res) => {
   const { email, password } = req.body || {};
 
-  if (!email || !password) {
-    return res.status(400).json({ error: 'Email and password are required' });
+  if (
+    typeof email !== 'string' ||
+    !email.trim() ||
+    typeof password !== 'string' ||
+    !password
+  ) {
+    return res.status(400).json({ error: 'email and password are required' });
   }
 
   const cleanEmail = email.trim().toLowerCase();
@@ -112,23 +175,46 @@ app.post('/api/login', async (req, res) => {
     }
 
     const row = rows[0];
+    const passwordMatches = await bcrypt.compare(password, row.password_hash);
 
-    if (row.password_hash !== password) {
+    if (!passwordMatches) {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
+    const user = {
+      id: row.id,
+      name: row.name,
+      email: row.email,
+      role: row.role,
+    };
+    const token = signToken(user);
+
     return res.status(200).json({
       message: 'Login successful',
-      user: {
-        id: row.id,
-        name: row.name,
-        email: row.email,
-        role: row.role,
-      },
+      token,
+      user,
     });
   } catch (err) {
     console.error('Login error:', err);
     return res.status(500).json({ error: 'Could not log in' });
+  }
+});
+
+app.get('/api/me', requireAuth, async (req, res) => {
+  try {
+    const [rows] = await db.execute(
+      'SELECT id, name, email, role FROM users WHERE id = ?',
+      [req.user.id]
+    );
+
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+
+    return res.json({ user: rows[0] });
+  } catch (err) {
+    console.error('Fetch current user error:', err);
+    return res.status(500).json({ error: 'Could not load current user' });
   }
 });
 

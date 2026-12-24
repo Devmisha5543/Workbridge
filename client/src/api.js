@@ -1,4 +1,5 @@
 const TOKEN_KEY = 'workbridge_token'
+const API_BASE = (import.meta.env.VITE_API_BASE_URL || '').replace(/\/+$/, '')
 let unauthorizedHandler = null
 let lastUnauthorizedToken = null
 
@@ -81,7 +82,7 @@ export async function apiRequest(path, options = {}) {
     headers.set('Content-Type', 'application/json')
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(`${API_BASE}${path}`, {
     ...fetchOptions,
     headers,
   })
@@ -118,7 +119,7 @@ export async function apiFetchBlob(path, options = {}) {
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  const response = await fetch(path, {
+  const response = await fetch(`${API_BASE}${path}`, {
     ...fetchOptions,
     headers,
     cache: 'no-store',

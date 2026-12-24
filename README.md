@@ -59,7 +59,7 @@ Both roles can view project details and accessible milestone/review information.
    npm run dev
    ```
 
-   Vite proxies `/api` to `http://localhost:3000`. Set `CLIENT_ORIGIN` to one or more comma-separated exact origins when accessing the API directly from a browser instead of through that proxy.
+   Vite proxies `/api` to `http://localhost:3000`. Leave `VITE_API_BASE_URL` empty locally to use this proxy. Set `CLIENT_ORIGIN` to one or more comma-separated exact origins when accessing the API directly from a browser instead of through that proxy.
 
 7. With MySQL/MariaDB and the backend running, run the self-cleaning API smoke test from the repository root:
 
@@ -87,4 +87,4 @@ Routes enforce JWT authentication, role checks, and resource ownership where app
 
 ## Deployment
 
-Production hosting and environment provisioning remain pending. No hosted production URL or payment processor is configured; escrow remains simulated.
+Set `VITE_API_BASE_URL` to the live API origin at frontend build time when the frontend and API use separate domains. Production hosting and environment provisioning remain pending. No hosted production URL or payment processor is configured; escrow remains simulated.

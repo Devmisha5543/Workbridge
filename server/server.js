@@ -1515,8 +1515,8 @@ app.get('/api/notifications', requireAuth, async (req, res) => {
     const [rows] = await db.execute(
       `SELECT id, type, title, message, link_type, link_id, is_read, created_at
        FROM notifications WHERE user_id = ?
-       ORDER BY created_at DESC, id DESC LIMIT ?`,
-      [req.user.id, limit]
+       ORDER BY created_at DESC, id DESC LIMIT ${limit}`,
+      [req.user.id]
     );
     const [countRows] = await db.execute(
       'SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND is_read = 0',

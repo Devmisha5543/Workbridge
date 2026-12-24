@@ -30,42 +30,42 @@ import { ImageSlot } from './ImageSlot.jsx'
 const HOW_IT_WORKS_STEPS = [
   {
     step: '01',
-    title: 'Scope project & milestones',
-    body: 'A client creates a project, assigns a registered freelancer, and breaks the engagement into clear milestones with USD amounts and optional due dates.',
+    title: 'Post jobs & review proposals',
+    body: 'Clients post open work with budget ranges and deadlines or create projects directly. Freelancers browse openings, apply with quotes, and share profiles.',
   },
   {
     step: '02',
-    title: 'Fund simulated escrow',
-    body: 'Each milestone starts unfunded. The client funds simulated escrow with explicit confirmation so both sides see what is committed before work begins.',
+    title: 'Hire & scope milestones',
+    body: 'Accepting a proposal atomically creates a project and optionally seeds the first pending milestone with the quoted amount and optional due date.',
   },
   {
     step: '03',
-    title: 'Upload deliverables & log hours',
-    body: 'The freelancer uploads deliverable files up to 10\u00a0MB with optional notes and logs project hours against the engagement.',
+    title: 'Fund simulated escrow & deliver',
+    body: 'Clients fund simulated escrow with explicit confirmation. Freelancers upload deliverable files up to 10\u00a0MB with notes and log project hours.',
   },
   {
     step: '04',
     title: 'Review & release',
-    body: 'The client downloads submissions and either requests a revision with required feedback or approves to atomically release simulated escrow.',
+    body: 'Clients download submissions and either request a revision with required feedback or approve to atomically release simulated escrow.',
   },
 ]
 
 const CLIENT_FEATURES = [
-  'Create projects and assign registered freelancers',
-  'Define, edit, and delete pending unfunded milestones',
+  'Post, edit, close, and delete open job listings',
+  'Review proposals, freelancer profiles, and real completion counts',
+  'Hire from proposals into a project with an optional initial milestone',
   'Fund simulated escrow with two-step confirmation',
   'Download submitted deliverable files safely',
   'Approve work to release simulated escrow or request revisions',
-  'Review logged project hours across engagements',
 ]
 
 const FREELANCER_FEATURES = [
-  'Track every assigned project, status, and due date',
-  'See clearly when simulated escrow is unfunded or funded',
+  'Maintain profile details, skills, portfolio URL, rate, and availability',
+  'Search and filter open jobs by category, budget, and deadline',
+  'Submit proposals with quotes, timelines, and cover letters',
+  'Track application statuses and withdraw open proposals',
   'Upload deliverables (PDF, DOC, DOCX, TXT, PNG, JPG, ZIP · max 10\u00a0MB)',
-  'Read client revision feedback and resubmit updated files',
-  'Log, edit, and delete project time entries',
-  'Follow simulated escrow release status end to end',
+  'Log, edit, and delete project time entries end to end',
 ]
 
 const WORKSPACE_HIGHLIGHTS = [
@@ -384,9 +384,10 @@ export function LandingPage({
                 animate={revealTarget}
                 transition={{ ...TRANSITION_EDITORIAL, delay: 0.06 }}
               >
-                A calm workspace for direct client–freelancer engagements. Scope
-                milestones, fund simulated escrow, exchange deliverables, log
-                hours, and approve work in one structured ledger.
+                A calm workspace connecting hiring and delivery. Post jobs,
+                review proposals, hire into milestone projects, fund simulated
+                escrow, exchange deliverables, and log hours in one structured
+                ledger.
               </motion.p>
               <motion.div
                 className="landing-hero-actions"
@@ -415,8 +416,8 @@ export function LandingPage({
                 animate={revealTarget}
                 transition={{ ...TRANSITION_EDITORIAL, delay: 0.18 }}
               >
-                Simulated escrow workspace — built for direct working
-                relationships.
+                Simulated escrow workspace — from job posting to milestone
+                release.
               </motion.p>
             </div>
 
@@ -706,10 +707,12 @@ export function LandingPage({
               </h2>
               <p className="landing-about-copy">
                 Workbridge is a full-stack capstone and portfolio web
-                application focused on direct, repeat client–freelancer
-                engagements rather than open job boards, bidding, or chat. It
-                intentionally simulates escrow balances, funding, and releases
-                locally — no real money is charged or transferred.
+                application covering the full client–freelancer workflow: post
+                jobs, review proposals, hire atomically into a project, manage
+                milestones with simulated escrow, exchange deliverables, and log
+                project hours. Escrow balances, funding, and releases are
+                intentionally simulated locally — no real money is charged or
+                transferred.
               </p>
               <p className="landing-about-meta">
                 Built with React, Vite, Express, and MySQL.
@@ -778,7 +781,8 @@ export function LandingPage({
               </span>
             </div>
             <p className="landing-footer-note">
-              Simulated escrow workspace for direct client–freelancer projects.
+              Simulated escrow workspace for client–freelancer jobs, proposals,
+              and milestones.
             </p>
           </div>
 

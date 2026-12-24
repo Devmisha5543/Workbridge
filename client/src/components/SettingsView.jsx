@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import { apiRequest, setToken } from '../api.js'
+import { isSafeHttpUrl } from '../format.js'
 import { IconCheck, IconMoon, IconSun } from './Icons.jsx'
 import { UserAvatar } from './UserAvatar.jsx'
 
@@ -9,6 +10,10 @@ const MAX_PASSWORD_BYTES = 72
 const MAX_NAME_LENGTH = 100
 const MAX_TITLE_LENGTH = 100
 const MAX_BIO_LENGTH = 500
+const MAX_SKILLS_LENGTH = 255
+const MAX_PORTFOLIO_URL_LENGTH = 255
+const MAX_HOURLY_RATE = 9999.99
+const AVAILABILITY_OPTIONS = ['Available', 'Limited', 'Unavailable']
 const MAX_AVATAR_BYTES = 2 * 1024 * 1024
 const ALLOWED_AVATAR_EXTS = ['.png', '.jpg', '.jpeg', '.webp']
 const ALLOWED_AVATAR_MIMES = ['image/png', 'image/jpeg', 'image/webp']
@@ -45,7 +50,10 @@ function validateAvatarFile(file) {
   return ''
 }
 
-function validateProfileForm({ name, email, title, bio }) {
+function validateProfileForm(
+  { name, email, title, bio, skills, portfolioUrl, hourlyRate, availability },
+  isFreelancer
+) {
   const errors = {}
   const cleanName = name.trim()
   const cleanEmail = email.trim()
@@ -72,10 +80,39 @@ function validateProfileForm({ name, email, title, bio }) {
     errors.bio = `Keep your bio to ${MAX_BIO_LENGTH} characters or fewer.`
   }
 
+  if (isFreelancer) {
+    const cleanSkills = String(skills || '').trim()
+    if (cleanSkills.length > MAX_SKILLS_LENGTH) {
+      errors.skills = `Keep skills to ${MAX_SKILLS_LENGTH} characters or fewer.`
+    }
+
+    const cleanUrl = String(portfolioUrl || '').trim()
+    if (cleanUrl) {
+      if (cleanUrl.length > MAX_PORTFOLIO_URL_LENGTH) {
+        errors.portfolioUrl = `Keep your portfolio URL to ${MAX_PORTFOLIO_URL_LENGTH} characters or fewer.`
+      } else if (!isSafeHttpUrl(cleanUrl)) {
+        errors.portfolioUrl = 'Enter a valid URL starting with https:// or http://.'
+      }
+    }
+
+    const rawRate = String(hourlyRate ?? '').trim()
+    if (rawRate) {
+      const parsedRate = Number(rawRate)
+      if (!Number.isFinite(parsedRate) || parsedRate < 0.01 || parsedRate > MAX_HOURLY_RATE) {
+        errors.hourlyRate = `Enter an hourly rate between $0.01 and $${MAX_HOURLY_RATE.toFixed(2)}.`
+      }
+    }
+
+    if (availability && !AVAILABILITY_OPTIONS.includes(availability)) {
+      errors.availability = 'Choose Available, Limited, or Unavailable.'
+    }
+  }
+
   return errors
 }
 
 function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated }) {
+  const isFreelancer = user.role === 'freelancer'
   const idPrefix = useId()
   const fileInputRef = useRef(null)
   const removeTriggerRef = useRef(null)
@@ -84,6 +121,10 @@ function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated })
   const emailRef = useRef(null)
   const titleRef = useRef(null)
   const bioRef = useRef(null)
+  const skillsRef = useRef(null)
+  const portfolioRef = useRef(null)
+  const hourlyRateRef = useRef(null)
+  const availabilityRef = useRef(null)
 
   const [avatarError, setAvatarError] = useState('')
   const [avatarNotice, setAvatarNotice] = useState('')
@@ -95,6 +136,16 @@ function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated })
   const [email, setEmail] = useState(user.email || '')
   const [title, setTitle] = useState(user.title || '')
   const [bio, setBio] = useState(user.bio || '')
+  const [skills, setSkills] = useState(user.skills || '')
+  const [portfolioUrl, setPortfolioUrl] = useState(user.portfolio_url || '')
+  const [hourlyRate, setHourlyRate] = useState(
+    user.hourly_rate !== null && user.hourly_rate !== undefined
+      ? String(user.hourly_rate)
+      : ''
+  )
+  const [availability, setAvailability] = useState(
+    user.availability || 'Available'
+  )
   const [fieldErrors, setFieldErrors] = useState({})
   const [profileError, setProfileError] = useState('')
   const [profileNotice, setProfileNotice] = useState('')
@@ -113,6 +164,16 @@ function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated })
   const bioId = `${idPrefix}-bio`
   const bioHintId = `${idPrefix}-bio-hint`
   const bioErrorId = `${idPrefix}-bio-error`
+  const skillsId = `${idPrefix}-skills`
+  const skillsHintId = `${idPrefix}-skills-hint`
+  const skillsErrorId = `${idPrefix}-skills-error`
+  const portfolioId = `${idPrefix}-portfolio`
+  const portfolioHintId = `${idPrefix}-portfolio-hint`
+  const portfolioErrorId = `${idPrefix}-portfolio-error`
+  const hourlyRateId = `${idPrefix}-hourly-rate`
+  const hourlyRateErrorId = `${idPrefix}-hourly-rate-error`
+  const availabilityId = `${idPrefix}-availability`
+  const availabilityErrorId = `${idPrefix}-availability-error`
 
   useEffect(() => {
     if (!confirmingRemove) return
@@ -211,7 +272,10 @@ function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated })
 
     setProfileError('')
     setProfileNotice('')
-    const errors = validateProfileForm({ name, email, title, bio })
+    const errors = validateProfileForm(
+      { name, email, title, bio, skills, portfolioUrl, hourlyRate, availability },
+      isFreelancer
+    )
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors)
@@ -219,21 +283,37 @@ function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated })
       else if (errors.email) emailRef.current?.focus()
       else if (errors.title) titleRef.current?.focus()
       else if (errors.bio) bioRef.current?.focus()
+      else if (errors.skills) skillsRef.current?.focus()
+      else if (errors.portfolioUrl) portfolioRef.current?.focus()
+      else if (errors.hourlyRate) hourlyRateRef.current?.focus()
+      else if (errors.availability) availabilityRef.current?.focus()
       return
     }
 
     setFieldErrors({})
     setSavingProfile(true)
 
+    const payload = {
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      title: title.trim(),
+      bio: bio.trim(),
+    }
+
+    if (isFreelancer) {
+      payload.skills = skills.trim()
+      payload.portfolioUrl = portfolioUrl.trim()
+      const trimmedRate = String(hourlyRate ?? '').trim()
+      payload.hourlyRate = trimmedRate
+        ? Number(Number(trimmedRate).toFixed(2))
+        : null
+      payload.availability = availability
+    }
+
     try {
       const data = await apiRequest('/api/me', {
         method: 'PATCH',
-        body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim().toLowerCase(),
-          title: title.trim(),
-          bio: bio.trim(),
-        }),
+        body: JSON.stringify(payload),
       })
       if (data?.token) {
         setToken(data.token)
@@ -243,6 +323,14 @@ function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated })
         setEmail(data.user.email || '')
         setTitle(data.user.title || '')
         setBio(data.user.bio || '')
+        setSkills(data.user.skills || '')
+        setPortfolioUrl(data.user.portfolio_url || '')
+        setHourlyRate(
+          data.user.hourly_rate !== null && data.user.hourly_rate !== undefined
+            ? String(data.user.hourly_rate)
+            : ''
+        )
+        setAvailability(data.user.availability || 'Available')
         onUserUpdated(data.user)
       }
       setProfileNotice('Profile saved.')
@@ -539,6 +627,171 @@ function ProfileSection({ user, avatarVersion, onUserUpdated, onAvatarUpdated })
             </p>
           ) : null}
         </div>
+
+        {isFreelancer ? (
+          <>
+            <div className="create-form-grid">
+              <div className="field-group">
+                <label className="field-label" htmlFor={skillsId}>
+                  Skills <span className="label-optional">(optional)</span>
+                </label>
+                <input
+                  ref={skillsRef}
+                  id={skillsId}
+                  name="skills"
+                  type="text"
+                  autoComplete="off"
+                  placeholder="React, Node.js, MySQL"
+                  className={`text-input${
+                    fieldErrors.skills ? ' is-invalid' : ''
+                  }`}
+                  value={skills}
+                  onChange={(e) => {
+                    setSkills(e.target.value)
+                    clearFieldError('skills')
+                    if (profileNotice) setProfileNotice('')
+                  }}
+                  aria-invalid={fieldErrors.skills ? 'true' : undefined}
+                  aria-describedby={
+                    fieldErrors.skills
+                      ? `${skillsHintId} ${skillsErrorId}`
+                      : skillsHintId
+                  }
+                />
+                <p id={skillsHintId} className="field-hint tabular-nums">
+                  e.g., React, Node.js, MySQL · {skills.length}/
+                  {MAX_SKILLS_LENGTH}
+                </p>
+                {fieldErrors.skills ? (
+                  <p id={skillsErrorId} className="field-error" role="alert">
+                    {fieldErrors.skills}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor={portfolioId}>
+                  Portfolio URL{' '}
+                  <span className="label-optional">(optional)</span>
+                </label>
+                <input
+                  ref={portfolioRef}
+                  id={portfolioId}
+                  name="portfolioUrl"
+                  type="url"
+                  inputMode="url"
+                  autoComplete="url"
+                  spellCheck={false}
+                  placeholder="https://example.com"
+                  className={`text-input${
+                    fieldErrors.portfolioUrl ? ' is-invalid' : ''
+                  }`}
+                  value={portfolioUrl}
+                  onChange={(e) => {
+                    setPortfolioUrl(e.target.value)
+                    clearFieldError('portfolioUrl')
+                    if (profileNotice) setProfileNotice('')
+                  }}
+                  aria-invalid={fieldErrors.portfolioUrl ? 'true' : undefined}
+                  aria-describedby={
+                    fieldErrors.portfolioUrl
+                      ? `${portfolioHintId} ${portfolioErrorId}`
+                      : portfolioHintId
+                  }
+                />
+                <p id={portfolioHintId} className="field-hint">
+                  Starts with https:// or http://
+                </p>
+                {fieldErrors.portfolioUrl ? (
+                  <p id={portfolioErrorId} className="field-error" role="alert">
+                    {fieldErrors.portfolioUrl}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="create-form-grid">
+              <div className="field-group">
+                <label className="field-label" htmlFor={hourlyRateId}>
+                  Hourly rate (USD){' '}
+                  <span className="label-optional">(optional)</span>
+                </label>
+                <input
+                  ref={hourlyRateRef}
+                  id={hourlyRateId}
+                  name="hourlyRate"
+                  type="number"
+                  step="0.01"
+                  min="0.01"
+                  max={MAX_HOURLY_RATE}
+                  inputMode="decimal"
+                  placeholder="65.00"
+                  className={`text-input tabular-nums${
+                    fieldErrors.hourlyRate ? ' is-invalid' : ''
+                  }`}
+                  value={hourlyRate}
+                  onChange={(e) => {
+                    setHourlyRate(e.target.value)
+                    clearFieldError('hourlyRate')
+                    if (profileNotice) setProfileNotice('')
+                  }}
+                  aria-invalid={fieldErrors.hourlyRate ? 'true' : undefined}
+                  aria-describedby={
+                    fieldErrors.hourlyRate ? hourlyRateErrorId : undefined
+                  }
+                />
+                {fieldErrors.hourlyRate ? (
+                  <p
+                    id={hourlyRateErrorId}
+                    className="field-error"
+                    role="alert"
+                  >
+                    {fieldErrors.hourlyRate}
+                  </p>
+                ) : null}
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor={availabilityId}>
+                  Availability
+                </label>
+                <select
+                  ref={availabilityRef}
+                  id={availabilityId}
+                  name="availability"
+                  className={`text-input select-input${
+                    fieldErrors.availability ? ' is-invalid' : ''
+                  }`}
+                  value={availability}
+                  onChange={(e) => {
+                    setAvailability(e.target.value)
+                    clearFieldError('availability')
+                    if (profileNotice) setProfileNotice('')
+                  }}
+                  aria-invalid={fieldErrors.availability ? 'true' : undefined}
+                  aria-describedby={
+                    fieldErrors.availability ? availabilityErrorId : undefined
+                  }
+                >
+                  {AVAILABILITY_OPTIONS.map((option) => (
+                    <option key={option} value={option}>
+                      {option}
+                    </option>
+                  ))}
+                </select>
+                {fieldErrors.availability ? (
+                  <p
+                    id={availabilityErrorId}
+                    className="field-error"
+                    role="alert"
+                  >
+                    {fieldErrors.availability}
+                  </p>
+                ) : null}
+              </div>
+            </div>
+          </>
+        ) : null}
 
         <div className="settings-form-actions">
           <button

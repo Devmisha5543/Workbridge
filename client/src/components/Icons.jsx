@@ -264,6 +264,35 @@ export function IconChevronDown({ size = 15, className }) {
   )
 }
 
+export function IconSend({ size = 16, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M17.2 2.8L9.1 10.9" />
+      <path d="M17.2 2.8L11.7 17.2L9.1 10.9L2.8 8.3L17.2 2.8Z" />
+    </SvgBase>
+  )
+}
+
+export function IconUserCheck({ size = 16, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <circle cx="8" cy="6.8" r="3.2" />
+      <path d="M2.6 16.5C2.6 13.7 5 11.7 8 11.7C9.6 11.7 11 12.2 12 13.1" />
+      <path d="M12.5 14.2L14.3 16L17.6 12.4" />
+    </SvgBase>
+  )
+}
+
+export function IconExternalLink({ size = 14, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M11 3.5H16.5V9" />
+      <path d="M16.5 3.5L9.5 10.5" />
+      <path d="M14.5 11.8V15C14.5 15.8 13.8 16.5 13 16.5H5C4.2 16.5 3.5 15.8 3.5 15V7C3.5 6.2 4.2 5.5 5 5.5H8.2" />
+    </SvgBase>
+  )
+}
+
 export function ProjectIcon({ icon, size = 18, className }) {
   if (icon === 'briefcase') return <IconBriefcase size={size} className={className} />
   if (icon === 'layers') return <IconLayers size={size} className={className} />

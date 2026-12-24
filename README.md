@@ -15,9 +15,9 @@ Versions and dependency ranges are recorded in `client/package.json` and `server
 
 ## Features
 
-**Clients** can register and sign in, find registered freelancers, create and manage assigned projects, scope and fund milestones in the simulated escrow ledger, review deliverables, approve or request revisions, and manage their profile and account.
+**Clients** can register and sign in, browse freelancer profiles, post and manage jobs, review proposals, shortlist or reject applicants, hire a freelancer into a project, and optionally create an unfunded initial milestone. They can also manage assigned projects, scope and fund milestones in the simulated escrow ledger, review deliverables, approve or request revisions, and manage their profile and account.
 
-**Freelancers** can register and sign in, view assigned projects and milestones, submit deliverables, log and manage project time, and manage their profile and account.
+**Freelancers** can register and sign in, browse and search open jobs, submit and manage proposals, share profile skills, portfolio, hourly rate, and availability, view assigned projects and milestones, submit deliverables, log and manage project time, and manage their account.
 
 Both roles can view project details and accessible milestone/review information. Avatar files are private and served only to the owner, project participants, and clients viewing freelancer profiles.
 
@@ -33,13 +33,14 @@ Both roles can view project details and accessible milestone/review information.
 
 3. Create the `workbridge` database. For a fresh database, import `server/schema.sql` using phpMyAdmin or the MySQL client.
 
-   For an existing Workbridge database without the profile fields, apply `server/migrations/001_add_profile_fields.sql` once from the repository root:
+   For an existing Workbridge database created before profile and job-board fields, apply the migrations in order from the repository root. Apply each migration once:
 
    ```bash
    mysql -u root -p workbridge < server/migrations/001_add_profile_fields.sql
+   mysql -u root -p workbridge < server/migrations/002_add_jobs_and_proposals.sql
    ```
 
-   Do not apply that migration after importing the updated schema, because the columns already exist.
+   Skip migrations for a fresh database initialized from the current `server/schema.sql`, because it already includes those fields and tables.
 
 4. Copy `server/.env.example` to `server/.env` and set the local database credentials and a unique `JWT_SECRET`. The backend reads this file using Node's native environment-file support. Production startup requires `JWT_SECRET`; local development warns and uses an insecure development-only fallback if it is missing.
 
@@ -71,13 +72,16 @@ Both roles can view project details and accessible milestone/review information.
 
 - **Authentication and profile:** `POST /api/register`, `POST /api/login`, `GET /api/me`, `PATCH /api/me`, `PATCH /api/me/password`, `DELETE /api/me`
 - **Avatars:** `POST /api/me/avatar`, `DELETE /api/me/avatar`, `GET /api/users/:id/avatar`
-- **Freelancers and projects:** `GET /api/freelancers`, `GET /api/projects`, `POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id`
+- **Freelancers and profiles:** `GET /api/freelancers`, `GET /api/freelancers/:id`
+- **Job board:** `POST /api/jobs`, `GET /api/jobs/mine`, `GET /api/jobs` (freelancer search with `q`, `category`, `minBudget`, `maxBudget`, and `sort=newest|budget_high|budget_low|deadline`), `GET/PATCH/DELETE /api/jobs/:id`
+- **Proposals and hiring:** `POST /api/jobs/:id/proposals`, `GET /api/proposals/mine`, `DELETE /api/proposals/:id`, `GET /api/jobs/:id/proposals`, `PATCH /api/proposals/:id`, `POST /api/proposals/:id/accept`
+- **Projects:** `GET /api/projects`, `POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id`
 - **Milestones and simulated escrow:** `POST /api/projects/:id/milestones`, `PATCH/DELETE /api/milestones/:id`, `POST /api/milestones/:id/fund`
 - **Deliverables and reviews:** `POST /api/milestones/:id/submissions`, `GET /api/milestones/:id/submissions`, `GET /api/submissions/:id/download`, `GET/POST /api/milestones/:id/reviews`
 - **Time entries:** `POST /api/projects/:id/time-entries`, `PATCH/DELETE /api/time-entries/:id`
 - **Health:** `GET /api/health`
 
-Routes enforce JWT authentication, role checks, and project ownership where applicable. Login and registration are rate limited. Uploaded deliverables are limited to 10 MB; avatars are limited to 2 MB.
+Routes enforce JWT authentication, role checks, and resource ownership where applicable. Hiring atomically accepts one proposal, rejects competing pending or shortlisted proposals, marks the job hired, and creates its project; an optional initial milestone is pending and unfunded. Login and registration are rate limited. Uploaded deliverables are limited to 10 MB; avatars are limited to 2 MB.
 
 ## Deployment
 

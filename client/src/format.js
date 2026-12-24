@@ -180,3 +180,54 @@ export function getNextMilestoneDueDate(milestones) {
     .sort()
   return dates.length > 0 ? dates[0] : null
 }
+
+export function formatBudgetRange(min, max) {
+  const hasMin = min !== null && min !== undefined && min !== ''
+  const hasMax = max !== null && max !== undefined && max !== ''
+  const minVal = hasMin ? Number(min) : NaN
+  const maxVal = hasMax ? Number(max) : NaN
+  const validMin = Number.isFinite(minVal) && minVal > 0
+  const validMax = Number.isFinite(maxVal) && maxVal > 0
+
+  if (validMin && validMax) {
+    if (minVal === maxVal) return formatCompactCurrency(minVal)
+    return `${formatCompactCurrency(minVal)} – ${formatCompactCurrency(maxVal)}`
+  }
+  if (validMin) return `From ${formatCompactCurrency(minVal)}`
+  if (validMax) return `Up to ${formatCompactCurrency(maxVal)}`
+  return 'Budget negotiable'
+}
+
+export function formatHourlyRate(rate) {
+  if (rate === null || rate === undefined || rate === '') return null
+  const numeric = Number(rate)
+  if (!Number.isFinite(numeric) || numeric <= 0) return null
+  return `${formatCurrency(numeric)}/hr`
+}
+
+export function parseSkillsList(skillsString) {
+  if (!skillsString || typeof skillsString !== 'string') return []
+  const seen = new Set()
+  const result = []
+  for (const part of skillsString.split(',')) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
+export function isSafeHttpUrl(url) {
+  if (!url || typeof url !== 'string') return false
+  const trimmed = url.trim()
+  if (!trimmed) return false
+  try {
+    const parsed = new URL(trimmed)
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:'
+  } catch {
+    return false
+  }
+}

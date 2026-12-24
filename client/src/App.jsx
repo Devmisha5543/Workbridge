@@ -8,10 +8,12 @@ import {
   setToken,
   setUnauthorizedHandler,
 } from './api.js'
+import { ApplicationsView } from './components/ApplicationsView.jsx'
 import { AuthForm } from './components/AuthForm.jsx'
 import { BrandMark } from './components/BrandMark.jsx'
-import { LandingPage } from './components/LandingPage.jsx'
+import { FindWorkView } from './components/FindWorkView.jsx'
 import {
+  IconBriefcase,
   IconClock,
   IconFlag,
   IconFolder,
@@ -25,10 +27,13 @@ import {
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconSend,
   IconSettings,
   IconSun,
   IconX,
 } from './components/Icons.jsx'
+import { JobsView } from './components/JobsView.jsx'
+import { LandingPage } from './components/LandingPage.jsx'
 import { MilestonesFeedView } from './components/MilestonesFeedView.jsx'
 import { OverviewRail } from './components/OverviewRail.jsx'
 import { ProjectDetailView } from './components/ProjectDetailView.jsx'
@@ -118,6 +123,7 @@ function AuthenticatedWorkspace({
 
   const [activeNav, setActiveNav] = useState('projects')
   const [selectedProject, setSelectedProject] = useState(null)
+  const [hiredNotice, setHiredNotice] = useState('')
   const [viewMode, setViewMode] = useState('grid')
   const [searchQuery, setSearchQuery] = useState('')
   const [showCreateProject, setShowCreateProject] = useState(false)
@@ -187,6 +193,7 @@ function AuthenticatedWorkspace({
   function handleNavigate(nextNav) {
     setActiveNav(nextNav)
     setSelectedProject(null)
+    setHiredNotice('')
     setMobileMenuOpen(false)
     if (nextNav !== 'projects') {
       setShowCreateProject(false)
@@ -196,6 +203,7 @@ function AuthenticatedWorkspace({
   function handleSelectProject(project) {
     if (!project) return
     setSelectedProject(project)
+    setHiredNotice('')
     setShowCreateProject(false)
     setMobileMenuOpen(false)
   }
@@ -203,8 +211,25 @@ function AuthenticatedWorkspace({
   function handleSelectProjectId(projectId) {
     const found = workspace.projects.find((p) => p.id === projectId)
     setSelectedProject(found || { id: projectId })
+    setHiredNotice('')
     setShowCreateProject(false)
     setMobileMenuOpen(false)
+  }
+
+  function handleHired({ project, freelancerName, milestone }) {
+    workspace.refreshWorkspace({ silent: true })
+    setSearchQuery('')
+    setActiveNav('projects')
+    setShowCreateProject(false)
+    setMobileMenuOpen(false)
+    if (project?.id) {
+      setHiredNotice(
+        milestone
+          ? `Hired ${freelancerName}. Project and initial pending milestone created (simulated escrow unfunded).`
+          : `Hired ${freelancerName}. Project created and ready for milestones.`
+      )
+      setSelectedProject(project)
+    }
   }
 
   function handleOpenCreateProject() {
@@ -231,6 +256,7 @@ function AuthenticatedWorkspace({
 
   function handleProjectDeleted() {
     setSelectedProject(null)
+    setHiredNotice('')
     setActiveNav('projects')
     workspace.refreshWorkspace({ silent: true })
   }
@@ -240,13 +266,47 @@ function AuthenticatedWorkspace({
     workspace.refreshWorkspace({ silent: true })
   }
 
-  const showRail = !selectedProject && activeNav !== 'settings'
-  const showSearch = activeNav !== 'settings'
+  const navItems = isClient
+    ? [
+        { id: 'projects', label: 'Projects', Icon: IconFolder },
+        { id: 'jobs', label: 'Jobs', Icon: IconBriefcase },
+        { id: 'milestones', label: 'Milestones', Icon: IconFlag },
+        { id: 'time', label: 'Time Logs', Icon: IconClock },
+        { id: 'settings', label: 'Settings', Icon: IconSettings },
+      ]
+    : [
+        { id: 'projects', label: 'Projects', Icon: IconFolder },
+        { id: 'find-work', label: 'Find Work', Icon: IconSearch },
+        { id: 'applications', label: 'Applications', Icon: IconSend },
+        { id: 'milestones', label: 'Milestones', Icon: IconFlag },
+        { id: 'time', label: 'Time Logs', Icon: IconClock },
+        { id: 'settings', label: 'Settings', Icon: IconSettings },
+      ]
+
+  const showRail =
+    !selectedProject &&
+    (activeNav === 'projects' ||
+      activeNav === 'milestones' ||
+      activeNav === 'time')
+  const showSearch =
+    activeNav !== 'settings' &&
+    activeNav !== 'find-work' &&
+    activeNav !== 'applications'
+  const topbarSectionTitle =
+    activeNav === 'settings'
+      ? 'Settings'
+      : activeNav === 'find-work'
+      ? 'Find Work'
+      : activeNav === 'applications'
+      ? 'Applications'
+      : ''
   const searchPlaceholder =
     activeNav === 'milestones'
       ? 'Search milestones, projects…'
       : activeNav === 'time'
       ? 'Search time entries, projects…'
+      : activeNav === 'jobs'
+      ? 'Search jobs, skills, categories…'
       : 'Search projects, people, milestones…'
 
   return (
@@ -304,12 +364,7 @@ function AuthenticatedWorkspace({
         </div>
 
         <nav className="sidebar-nav" aria-label="Workspace">
-          {[
-            { id: 'projects', label: 'Projects', Icon: IconFolder },
-            { id: 'milestones', label: 'Milestones', Icon: IconFlag },
-            { id: 'time', label: 'Time Logs', Icon: IconClock },
-            { id: 'settings', label: 'Settings', Icon: IconSettings },
-          ].map((navItem) => {
+          {navItems.map((navItem) => {
             const isActive = activeNav === navItem.id && !selectedProject
             const NavIcon = navItem.Icon
             return (
@@ -425,7 +480,7 @@ function AuthenticatedWorkspace({
                 ) : null}
               </div>
             ) : (
-              <span className="topbar-section-title">Settings</span>
+              <span className="topbar-section-title">{topbarSectionTitle}</span>
             )}
           </div>
 
@@ -530,10 +585,29 @@ function AuthenticatedWorkspace({
                 key={selectedProject.id}
                 projectId={selectedProject.id}
                 initialProject={selectedProject}
+                initialNotice={hiredNotice}
                 user={user}
-                onBack={() => setSelectedProject(null)}
+                onBack={() => {
+                  setSelectedProject(null)
+                  setHiredNotice('')
+                }}
                 onProjectUpdated={workspace.refreshProject}
                 onProjectDeleted={handleProjectDeleted}
+              />
+            ) : activeNav === 'jobs' && isClient ? (
+              <JobsView
+                searchQuery={searchQuery}
+                onClearSearch={() => setSearchQuery('')}
+                onHired={handleHired}
+              />
+            ) : activeNav === 'find-work' && !isClient ? (
+              <FindWorkView
+                onOpenApplications={() => handleNavigate('applications')}
+              />
+            ) : activeNav === 'applications' && !isClient ? (
+              <ApplicationsView
+                onOpenFindWork={() => handleNavigate('find-work')}
+                onOpenProjects={() => handleNavigate('projects')}
               />
             ) : activeNav === 'settings' ? (
               <SettingsView

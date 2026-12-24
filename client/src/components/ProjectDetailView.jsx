@@ -675,6 +675,7 @@ function MilestoneFormPanel({
 export function ProjectDetailView({
   projectId,
   initialProject,
+  initialNotice = '',
   user,
   onBack,
   onProjectUpdated,
@@ -722,7 +723,7 @@ export function ProjectDetailView({
   const [deletingTimeId, setDeletingTimeId] = useState(null)
   const [timeActionError, setTimeActionError] = useState('')
 
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(initialNotice || '')
   const [timeNotice, setTimeNotice] = useState('')
 
   const [confirmingMilestoneId, setConfirmingMilestoneId] = useState(null)

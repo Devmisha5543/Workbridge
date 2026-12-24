@@ -1,14 +1,23 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { apiRequest } from '../api.js'
 import {
   formatBudgetRange,
   formatDateOnly,
+  formatFileSize,
+  formatPaymentEstimate,
   formatShortDate,
   parseSkillsList,
 } from '../format.js'
 import { TRANSITION_UI } from '../motionTokens.js'
-import { IconRefresh, IconSearch, IconSend } from './Icons.jsx'
+import {
+  IconPaperclip,
+  IconRefresh,
+  IconSearch,
+  IconSend,
+  IconX,
+} from './Icons.jsx'
+import { JobDetailView } from './JobDetailView.jsx'
 
 const CATEGORY_OPTIONS = [
   'Web Development',
@@ -30,16 +39,26 @@ const SORT_OPTIONS = [
 const MAX_AMOUNT = 999999.99
 const MAX_DAYS = 3650
 const MAX_COVER_LETTER = 3000
+const MAX_RESUME_BYTES = 5 * 1024 * 1024
+const ALLOWED_RESUME_EXTS = ['.pdf', '.doc', '.docx']
 
 function formatCount(count, singular, plural) {
   return count === 1 ? `1 ${singular}` : `${count} ${plural}`
 }
 
+function getFileExtension(filename) {
+  const idx = String(filename || '').lastIndexOf('.')
+  if (idx === -1) return ''
+  return filename.slice(idx).toLowerCase()
+}
+
 function ApplyProposalForm({ job, onClose, onSubmitted }) {
   const idPrefix = useId()
+  const isHourly = job.payment_type === 'Hourly'
   const amountRef = useRef(null)
   const daysRef = useRef(null)
   const coverRef = useRef(null)
+  const resumeInputRef = useRef(null)
 
   const [proposedAmount, setProposedAmount] = useState(
     job.budget_max !== null && job.budget_max !== undefined
@@ -50,6 +69,7 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
   )
   const [estimatedDays, setEstimatedDays] = useState('')
   const [coverLetter, setCoverLetter] = useState('')
+  const [resumeFile, setResumeFile] = useState(null)
   const [fieldErrors, setFieldErrors] = useState({})
   const [submitError, setSubmitError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -57,6 +77,7 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
   const amountId = `${idPrefix}-amount`
   const daysId = `${idPrefix}-days`
   const coverId = `${idPrefix}-cover`
+  const resumeId = `${idPrefix}-resume`
 
   useEffect(() => {
     amountRef.current?.focus()
@@ -82,6 +103,35 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
     })
   }
 
+  function handleResumeChange(event) {
+    const file = event.target.files?.[0] || null
+    clearError('resume')
+    if (!file) {
+      setResumeFile(null)
+      return
+    }
+    const ext = getFileExtension(file.name)
+    if (!ALLOWED_RESUME_EXTS.includes(ext)) {
+      setResumeFile(null)
+      setFieldErrors((prev) => ({
+        ...prev,
+        resume: 'Resume must be a PDF, DOC, or DOCX file.',
+      }))
+      if (resumeInputRef.current) resumeInputRef.current.value = ''
+      return
+    }
+    if (file.size > MAX_RESUME_BYTES) {
+      setResumeFile(null)
+      setFieldErrors((prev) => ({
+        ...prev,
+        resume: 'Resume must be 5 MB or smaller.',
+      }))
+      if (resumeInputRef.current) resumeInputRef.current.value = ''
+      return
+    }
+    setResumeFile(file)
+  }
+
   async function handleSubmit(event) {
     event.preventDefault()
     if (submitting) return
@@ -92,7 +142,9 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
     const rawAmount = String(proposedAmount).trim()
     const parsedAmount = Number(rawAmount)
     if (!rawAmount) {
-      errors.proposedAmount = 'Enter your proposed amount in USD.'
+      errors.proposedAmount = isHourly
+        ? 'Enter your proposed hourly rate.'
+        : 'Enter your proposed amount in USD.'
     } else if (
       !Number.isFinite(parsedAmount) ||
       parsedAmount < 0.01 ||
@@ -133,14 +185,27 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
     setSubmitting(true)
 
     try {
-      await apiRequest(`/api/jobs/${job.id}/proposals`, {
-        method: 'POST',
-        body: JSON.stringify({
-          proposedAmount: Number(parsedAmount.toFixed(2)),
-          estimatedDays: parsedDays,
-          coverLetter: cleanCover,
-        }),
-      })
+      if (resumeFile) {
+        const formData = new FormData()
+        formData.append('proposedAmount', String(Number(parsedAmount.toFixed(2))))
+        formData.append('estimatedDays', String(parsedDays))
+        formData.append('coverLetter', cleanCover)
+        formData.append('resume', resumeFile)
+
+        await apiRequest(`/api/jobs/${job.id}/proposals`, {
+          method: 'POST',
+          body: formData,
+        })
+      } else {
+        await apiRequest(`/api/jobs/${job.id}/proposals`, {
+          method: 'POST',
+          body: JSON.stringify({
+            proposedAmount: Number(parsedAmount.toFixed(2)),
+            estimatedDays: parsedDays,
+            coverLetter: cleanCover,
+          }),
+        })
+      }
       onSubmitted(job.id)
     } catch (err) {
       setSubmitError(
@@ -154,16 +219,21 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
 
   return (
     <motion.form
-      className="proposal-inline-form"
+      className="structured-card proposal-detail-form"
       onSubmit={handleSubmit}
       noValidate
-      initial={{ opacity: 0, y: 4 }}
+      initial={{ opacity: 0, y: 6 }}
       animate={{ opacity: 1, y: 0 }}
       exit={{ opacity: 0, y: -4 }}
       transition={TRANSITION_UI}
     >
       <div className="proposal-form-head">
-        <h3 className="drawer-section-title">Submit proposal</h3>
+        <div>
+          <h2 className="structured-card-title">Submit proposal</h2>
+          <p className="drawer-meta-text">
+            Send your quote, timeline, cover letter, and optional resume.
+          </p>
+        </div>
         <button
           type="button"
           className="row-link-btn"
@@ -183,7 +253,7 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
       <div className="create-form-grid">
         <div className="field-group">
           <label className="field-label" htmlFor={amountId}>
-            Proposed amount (USD)
+            {isHourly ? 'Proposed hourly rate ($/hr)' : 'Proposed total (USD)'}
           </label>
           <input
             ref={amountRef}
@@ -194,7 +264,7 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
             min="0.01"
             max={MAX_AMOUNT}
             inputMode="decimal"
-            placeholder="850.00"
+            placeholder={isHourly ? '50.00' : '850.00'}
             className={`text-input tabular-nums${
               fieldErrors.proposedAmount ? ' is-invalid' : ''
             }`}
@@ -277,6 +347,53 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
         ) : null}
       </div>
 
+      <div className="field-group">
+        <label className="field-label" htmlFor={resumeId}>
+          Resume <span className="label-optional">(optional)</span>
+        </label>
+        <div className="resume-upload-wrap">
+          <input
+            ref={resumeInputRef}
+            id={resumeId}
+            name="resume"
+            type="file"
+            accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            className="file-input"
+            onChange={handleResumeChange}
+            disabled={submitting}
+          />
+          {resumeFile ? (
+            <div className="resume-selected-chip">
+              <IconPaperclip size={13} />
+              <span className="resume-selected-name tabular-nums">
+                {resumeFile.name} ({formatFileSize(resumeFile.size)})
+              </span>
+              <button
+                type="button"
+                className="resume-clear-btn"
+                onClick={() => {
+                  setResumeFile(null)
+                  clearError('resume')
+                  if (resumeInputRef.current) resumeInputRef.current.value = ''
+                }}
+                aria-label="Remove selected resume"
+                disabled={submitting}
+              >
+                <IconX size={13} />
+              </button>
+            </div>
+          ) : null}
+        </div>
+        <p className="field-hint">
+          PDF, DOC, or DOCX · max 5&nbsp;MB · visible to the hiring client only.
+        </p>
+        {fieldErrors.resume ? (
+          <p className="field-error" role="alert">
+            {fieldErrors.resume}
+          </p>
+        ) : null}
+      </div>
+
       <div className="create-form-actions">
         <button
           type="button"
@@ -308,8 +425,13 @@ function ApplyProposalForm({ job, onClose, onSubmitted }) {
   )
 }
 
-export function FindWorkView({ onOpenApplications }) {
-  const applyTriggerRefs = useRef({})
+export function FindWorkView({
+  initialJobId = null,
+  onConsumedInitialJob,
+  onOpenApplications,
+  onDataChanged,
+}) {
+  const applyTriggerRef = useRef(null)
   const [query, setQuery] = useState('')
   const [debouncedQuery, setDebouncedQuery] = useState('')
   const [category, setCategory] = useState('')
@@ -318,12 +440,14 @@ export function FindWorkView({ onOpenApplications }) {
   const [sort, setSort] = useState('newest')
 
   const [jobs, setJobs] = useState([])
+  const [directJob, setDirectJob] = useState(null)
+  const [selectedJobId, setSelectedJobId] = useState(initialJobId || null)
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const [fetchVersion, setFetchVersion] = useState(0)
-  const [applyingJobId, setApplyingJobId] = useState(null)
+  const [showApplyForm, setShowApplyForm] = useState(false)
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
@@ -337,10 +461,18 @@ export function FindWorkView({ onOpenApplications }) {
     const params = new URLSearchParams()
     if (debouncedQuery) params.set('q', debouncedQuery)
     if (category) params.set('category', category)
-    if (minBudget.trim() && Number.isFinite(Number(minBudget)) && Number(minBudget) >= 0) {
+    if (
+      minBudget.trim() &&
+      Number.isFinite(Number(minBudget)) &&
+      Number(minBudget) >= 0
+    ) {
       params.set('minBudget', minBudget.trim())
     }
-    if (maxBudget.trim() && Number.isFinite(Number(maxBudget)) && Number(maxBudget) >= 0) {
+    if (
+      maxBudget.trim() &&
+      Number.isFinite(Number(maxBudget)) &&
+      Number(maxBudget) >= 0
+    ) {
       params.set('maxBudget', maxBudget.trim())
     }
     if (sort) params.set('sort', sort)
@@ -374,8 +506,33 @@ export function FindWorkView({ onOpenApplications }) {
     }
   }, [debouncedQuery, category, minBudget, maxBudget, sort, fetchVersion])
 
+  // If navigated via notification to a job not in the filtered list, fetch directly
+  useEffect(() => {
+    if (!selectedJobId) return undefined
+    if (jobs.some((j) => j.id === selectedJobId)) return undefined
+    let cancelled = false
+
+    apiRequest(`/api/jobs/${selectedJobId}`)
+      .then((data) => {
+        if (!cancelled && data?.job) {
+          setDirectJob(data.job)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setDirectJob(null)
+      })
+
+    return () => {
+      cancelled = true
+    }
+  }, [selectedJobId, jobs])
+
   const hasActiveFilters = Boolean(
-    query.trim() || category || minBudget.trim() || maxBudget.trim() || sort !== 'newest'
+    query.trim() ||
+      category ||
+      minBudget.trim() ||
+      maxBudget.trim() ||
+      sort !== 'newest'
   )
 
   function handleClearFilters() {
@@ -388,20 +545,134 @@ export function FindWorkView({ onOpenApplications }) {
   }
 
   function handleProposalSubmitted(jobId) {
-    setApplyingJobId(null)
-    setJobs((prev) =>
-      prev.map((job) =>
-        job.id === jobId
-          ? {
-              ...job,
-              has_applied: true,
-              my_proposal_status: 'Pending',
-              proposal_count: Number(job.proposal_count || 0) + 1,
-            }
-          : job
-      )
-    )
+    setShowApplyForm(false)
+    const patchJob = (job) =>
+      job.id === jobId
+        ? {
+            ...job,
+            has_applied: true,
+            my_proposal_status: 'Pending',
+            proposal_count: Number(job.proposal_count || 0) + 1,
+          }
+        : job
+    setJobs((prev) => prev.map(patchJob))
+    setDirectJob((prev) => (prev ? patchJob(prev) : prev))
     setNotice('Proposal submitted. Track its status in Applications.')
+    onDataChanged?.()
+  }
+
+  const activeJob = useMemo(() => {
+    if (!selectedJobId) return null
+    return (
+      jobs.find((j) => j.id === selectedJobId) ||
+      (directJob?.id === selectedJobId ? directJob : null)
+    )
+  }, [selectedJobId, jobs, directJob])
+
+  const moreOpenJobs = useMemo(() => {
+    if (!activeJob) return []
+    const others = jobs.filter(
+      (j) => j.id !== activeJob.id && j.status === 'Open'
+    )
+    const sameCategory = others.filter(
+      (j) =>
+        String(j.category || '').toLowerCase() ===
+        String(activeJob.category || '').toLowerCase()
+    )
+    const diffCategory = others.filter(
+      (j) =>
+        String(j.category || '').toLowerCase() !==
+        String(activeJob.category || '').toLowerCase()
+    )
+    return [...sameCategory, ...diffCategory].slice(0, 3)
+  }, [activeJob, jobs])
+
+  if (activeJob) {
+    return (
+      <div className="workspace-page">
+        {notice ? (
+          <div className="inline-notice" role="status" aria-live="polite">
+            <span>{notice}</span>
+            <div className="notice-actions">
+              <button
+                type="button"
+                className="notice-dismiss"
+                onClick={onOpenApplications}
+              >
+                View Applications
+              </button>
+              <button
+                type="button"
+                className="notice-dismiss"
+                onClick={() => setNotice('')}
+                aria-label="Dismiss notification"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        ) : null}
+
+        <JobDetailView
+          job={activeJob}
+          role="freelancer"
+          backLabel="Back to Find Work"
+          onBack={() => {
+            setSelectedJobId(null)
+            setShowApplyForm(false)
+            setDirectJob(null)
+            onConsumedInitialJob?.()
+          }}
+          headerActions={
+            activeJob.has_applied ? (
+              <div className="applied-status-row">
+                <span className="status-tag">
+                  Applied · {activeJob.my_proposal_status || 'Pending'}
+                </span>
+                <button
+                  type="button"
+                  className="btn-utility btn-xs"
+                  onClick={onOpenApplications}
+                >
+                  View Applications
+                </button>
+              </div>
+            ) : activeJob.status === 'Open' ? (
+              <button
+                ref={applyTriggerRef}
+                type="button"
+                className="btn-primary btn-compact"
+                aria-expanded={showApplyForm}
+                onClick={() => setShowApplyForm((prev) => !prev)}
+              >
+                {showApplyForm ? 'Close form' : 'Apply'}
+              </button>
+            ) : null
+          }
+          applyFormSlot={
+            <AnimatePresence>
+              {showApplyForm && !activeJob.has_applied ? (
+                <ApplyProposalForm
+                  key={`apply-detail-${activeJob.id}`}
+                  job={activeJob}
+                  onClose={() => {
+                    setShowApplyForm(false)
+                    requestAnimationFrame(() => applyTriggerRef.current?.focus())
+                  }}
+                  onSubmitted={handleProposalSubmitted}
+                />
+              ) : null}
+            </AnimatePresence>
+          }
+          moreJobs={moreOpenJobs}
+          onSelectOtherJob={(other) => {
+            setShowApplyForm(false)
+            setSelectedJobId(other.id)
+            window.scrollTo({ top: 0 })
+          }}
+        />
+      </div>
+    )
   }
 
   return (
@@ -417,8 +688,8 @@ export function FindWorkView({ onOpenApplications }) {
             ) : null}
           </div>
           <p className="page-subtitle">
-            Browse open client postings and submit proposals with your quote and
-            timeline.
+            Browse open client postings, inspect full details, and submit
+            proposals with an optional resume.
           </p>
         </div>
 
@@ -609,17 +880,30 @@ export function FindWorkView({ onOpenApplications }) {
         <ul className="job-cards-stack">
           {jobs.map((job) => {
             const skillList = parseSkillsList(job.skills)
-            const isApplying = applyingJobId === job.id
+            const paymentType = job.payment_type || 'One-time'
 
             return (
               <li key={job.id} className="job-card">
                 <div className="job-card-header">
                   <div className="job-card-title-group">
-                    <h2 className="job-card-title">{job.title}</h2>
+                    <h2 className="job-card-title">
+                      <button
+                        type="button"
+                        className="job-card-title-btn"
+                        onClick={() => {
+                          setShowApplyForm(false)
+                          setSelectedJobId(job.id)
+                        }}
+                      >
+                        {job.title}
+                      </button>
+                    </h2>
                     <div className="job-card-meta-row">
                       <span>{job.client_name}</span>
                       <span aria-hidden="true">·</span>
                       <span>{job.category}</span>
+                      <span aria-hidden="true">·</span>
+                      <span>{paymentType}</span>
                       <span aria-hidden="true">·</span>
                       <span className="tabular-nums">
                         {formatCount(
@@ -633,7 +917,11 @@ export function FindWorkView({ onOpenApplications }) {
 
                   <div className="job-card-aside">
                     <span className="job-budget tabular-nums">
-                      {formatBudgetRange(job.budget_min, job.budget_max)}
+                      {formatBudgetRange(
+                        job.budget_min,
+                        job.budget_max,
+                        paymentType
+                      )}
                     </span>
                     <span className="job-deadline tabular-nums">
                       {job.deadline
@@ -643,7 +931,20 @@ export function FindWorkView({ onOpenApplications }) {
                   </div>
                 </div>
 
-                <p className="job-card-description">{job.description}</p>
+                <p className="job-card-description job-card-excerpt">
+                  {job.description}
+                </p>
+
+                {paymentType === 'Hourly' && job.estimated_hours ? (
+                  <p className="field-hint tabular-nums">
+                    {formatPaymentEstimate(
+                      job.budget_min,
+                      job.budget_max,
+                      paymentType,
+                      job.estimated_hours
+                    )}
+                  </p>
+                ) : null}
 
                 {skillList.length > 0 ? (
                   <ul className="skill-tag-list" aria-label="Skills">
@@ -671,38 +972,28 @@ export function FindWorkView({ onOpenApplications }) {
                     </div>
                   ) : (
                     <button
-                      ref={(el) => {
-                        applyTriggerRefs.current[job.id] = el
-                      }}
                       type="button"
                       className="btn-primary btn-xs"
-                      aria-expanded={isApplying}
-                      onClick={() =>
-                        setApplyingJobId((prev) =>
-                          prev === job.id ? null : job.id
-                        )
-                      }
+                      onClick={() => {
+                        setSelectedJobId(job.id)
+                        setShowApplyForm(true)
+                      }}
                     >
-                      {isApplying ? 'Close form' : 'Apply'}
+                      Apply
                     </button>
                   )}
-                </div>
 
-                <AnimatePresence>
-                  {isApplying && !job.has_applied ? (
-                    <ApplyProposalForm
-                      key={`apply-${job.id}`}
-                      job={job}
-                      onClose={() => {
-                        setApplyingJobId(null)
-                        requestAnimationFrame(() =>
-                          applyTriggerRefs.current[job.id]?.focus()
-                        )
-                      }}
-                      onSubmitted={handleProposalSubmitted}
-                    />
-                  ) : null}
-                </AnimatePresence>
+                  <button
+                    type="button"
+                    className="row-link-btn"
+                    onClick={() => {
+                      setShowApplyForm(false)
+                      setSelectedJobId(job.id)
+                    }}
+                  >
+                    View details
+                  </button>
+                </div>
               </li>
             )
           })}

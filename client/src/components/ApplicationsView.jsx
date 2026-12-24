@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { apiRequest } from '../api.js'
-import { formatCurrency, formatShortDate } from '../format.js'
+import { formatCurrency, formatFileSize, formatShortDate } from '../format.js'
 import { TRANSITION_UI } from '../motionTokens.js'
-import { IconRefresh } from './Icons.jsx'
+import { IconPaperclip, IconRefresh } from './Icons.jsx'
 
 function formatCount(count, singular, plural) {
   return count === 1 ? `1 ${singular}` : `${count} ${plural}`
@@ -185,6 +185,7 @@ export function ApplicationsView({ onOpenFindWork, onOpenProjects }) {
       ) : (
         <ul className="application-list">
           {proposals.map((proposal) => {
+            const isHourly = proposal.payment_type === 'Hourly'
             const canWithdraw =
               proposal.status === 'Pending' ||
               proposal.status === 'Shortlisted'
@@ -204,6 +205,8 @@ export function ApplicationsView({ onOpenFindWork, onOpenProjects }) {
                       <span aria-hidden="true">·</span>
                       <span>{proposal.job_category}</span>
                       <span aria-hidden="true">·</span>
+                      <span>{proposal.payment_type || 'One-time'}</span>
+                      <span aria-hidden="true">·</span>
                       <span>Job: {proposal.job_status}</span>
                     </p>
                   </div>
@@ -211,6 +214,7 @@ export function ApplicationsView({ onOpenFindWork, onOpenProjects }) {
                   <div className="application-quote">
                     <span className="applicant-quote-amount tabular-nums">
                       {formatCurrency(proposal.proposed_amount)}
+                      {isHourly ? '/hr' : ' fixed'}
                     </span>
                     <span className="applicant-quote-days tabular-nums">
                       {formatCount(proposal.estimated_days, 'day', 'days')}
@@ -222,6 +226,20 @@ export function ApplicationsView({ onOpenFindWork, onOpenProjects }) {
                 </div>
 
                 <p className="applicant-cover-letter">{proposal.cover_letter}</p>
+
+                {proposal.has_resume ? (
+                  <p className="resume-readonly-note tabular-nums">
+                    <IconPaperclip size={13} />
+                    <span>
+                      Resume attached:{' '}
+                      {proposal.resume_original_name || 'resume'}
+                      {proposal.resume_size
+                        ? ` (${formatFileSize(proposal.resume_size)})`
+                        : ''}{' '}
+                      · Client access only
+                    </span>
+                  </p>
+                ) : null}
 
                 <div className="application-row-footer">
                   <span className="status-tag">{proposal.status}</span>

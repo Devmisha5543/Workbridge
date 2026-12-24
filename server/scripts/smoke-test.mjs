@@ -1,3 +1,5 @@
+import { readdir } from 'node:fs/promises'
+
 const BASE_URL = (process.env.BASE_URL || 'http://localhost:3000').replace(/\/$/, '')
 const stamp = Date.now()
 const initialPassword = 'smoke-pass-123'
@@ -46,6 +48,29 @@ function multipartFile(field, filename, type, contents = 'smoke-test-file') {
   const form = new FormData()
   form.append(field, new Blob([contents], { type }), filename)
   return form
+}
+
+function multipartProposal(
+  proposal,
+  filename = 'smoke-resume.pdf',
+  contents = '%PDF-1.4 smoke test',
+  type = 'application/pdf'
+) {
+  const form = new FormData()
+  form.append('coverLetter', proposal.coverLetter)
+  form.append('proposedAmount', String(proposal.proposedAmount))
+  form.append('estimatedDays', String(proposal.estimatedDays))
+  form.append('resume', new Blob([contents], { type }), filename)
+  return form
+}
+
+async function resumeFiles() {
+  try {
+    return new Set(await readdir(new URL('../uploads/resumes/', import.meta.url)))
+  } catch (err) {
+    if (err.code === 'ENOENT') return new Set()
+    throw err
+  }
 }
 
 async function register(key, role) {
@@ -368,6 +393,12 @@ try {
   }
   completed.push('deliverable upload')
   const submissionId = firstSubmission.data.submission.id
+  const milestoneNotifications = await expectStatus('client receives milestone submission notification', '/api/notifications?limit=50', 200, {
+    token: accounts.clientA.token,
+  })
+  if (!milestoneNotifications.notifications.some((item) => item.type === 'milestone_submitted' && item.link_type === 'project' && item.link_id === clientAProject.id)) {
+    throw new Error('milestone submission notification missing')
+  }
   await expectStatus('client B blocked from submission download', `/api/submissions/${submissionId}/download`, 403, {
     token: accounts.clientB.token,
   })
@@ -448,12 +479,34 @@ try {
     json: {
       title: `Smoke job ${stamp}`, description: 'Temporary job board smoke test', category: 'Development',
       skills: 'Node.js, React', budgetMin: 100, budgetMax: 300, deadline: '2027-02-01',
+      estimatedHours: 8,
       clientId: accounts.clientB.user.id,
     },
   })
   const jobId = jobResult.job.id
   jobIds.add(jobId)
   if (jobResult.job.client_id !== accounts.clientA.user.id || jobResult.job.proposal_count !== 0) throw new Error('job creation response or ownership mismatch')
+  if (jobResult.job.payment_type !== 'One-time' || jobResult.job.estimated_hours !== null) throw new Error('one-time job payment defaults mismatch')
+  await expectStatus('invalid job payment type rejected', '/api/jobs', 400, {
+    method: 'POST', token: accounts.clientA.token,
+    json: { title: 'Invalid payment', description: 'Invalid payment', category: 'Testing', paymentType: 'Monthly' },
+  })
+  const freelancerJobNotifications = await expectStatus('freelancers receive job posted notification', '/api/notifications?limit=50', 200, {
+    token: accounts.freelancerA.token,
+  })
+  if (!freelancerJobNotifications.notifications.some((item) => item.type === 'job_posted' && item.link_id === jobId && item.message === `Smoke job ${stamp} (One-time)`)) {
+    throw new Error('job posted notification missing or malformed')
+  }
+  const secondFreelancerJobNotifications = await expectStatus('job posted notification fans out to all freelancers', '/api/notifications?limit=50', 200, {
+    token: accounts.freelancerB.token,
+  })
+  if (!secondFreelancerJobNotifications.notifications.some((item) => item.type === 'job_posted' && item.link_id === jobId)) {
+    throw new Error('job posted notification did not reach the second freelancer')
+  }
+  const clientBJobNotifications = await expectStatus('job posted notification is not sent to clients', '/api/notifications?limit=50', 200, {
+    token: accounts.clientB.token,
+  })
+  if (clientBJobNotifications.notifications.some((item) => item.type === 'job_posted' && item.link_id === jobId)) throw new Error('job notification sent to a client')
   await expectStatus('freelancer job board search and filters', `/api/jobs?q=${encodeURIComponent('smoke job')}&category=Development&minBudget=90&maxBudget=350&sort=budget_high`, 200, {
     token: accounts.freelancerA.token,
   }).then((jobs) => {
@@ -464,8 +517,18 @@ try {
   await expectStatus('client B blocked from private job detail', `/api/jobs/${jobId}`, 403, { token: accounts.clientB.token })
   const myJobs = await expectStatus('client lists own jobs', '/api/jobs/mine', 200, { token: accounts.clientA.token })
   if (!myJobs.some((job) => job.id === jobId && job.proposal_count === 0)) throw new Error('client jobs list mismatch')
-  await expectStatus('edit job', `/api/jobs/${jobId}`, 200, {
-    method: 'PATCH', token: accounts.clientA.token, json: { title: `Edited smoke job ${stamp}`, skills: ' Node.js , React ' },
+  const editedJob = await expectStatus('edit job payment type and hours', `/api/jobs/${jobId}`, 200, {
+    method: 'PATCH', token: accounts.clientA.token,
+    json: { title: `Edited smoke job ${stamp}`, skills: ' Node.js , React ', paymentType: 'Hourly', estimatedHours: 4 },
+  })
+  if (editedJob.job.payment_type !== 'Hourly' || Number(editedJob.job.estimated_hours) !== 4) throw new Error('hourly job update mismatch')
+  await expectStatus('one-time payment clears estimated hours', `/api/jobs/${jobId}`, 200, {
+    method: 'PATCH', token: accounts.clientA.token, json: { paymentType: 'One-time' },
+  }).then((data) => {
+    if (data.job.payment_type !== 'One-time' || data.job.estimated_hours !== null) throw new Error('one-time job retained estimated hours')
+  })
+  await expectStatus('restore hourly payment details', `/api/jobs/${jobId}`, 200, {
+    method: 'PATCH', token: accounts.clientA.token, json: { paymentType: 'Hourly', estimatedHours: 4 },
   })
   await expectStatus('close job', `/api/jobs/${jobId}`, 200, {
     method: 'PATCH', token: accounts.clientA.token, json: { status: 'Closed' },
@@ -478,18 +541,47 @@ try {
     method: 'PATCH', token: accounts.clientA.token, json: { status: 'Open' },
   })
   const firstProposalData = { coverLetter: 'I can deliver this temporary project.', proposedAmount: 215.75, estimatedDays: 12 }
-  const firstProposal = await expectStatus('freelancer submits proposal', `/api/jobs/${jobId}/proposals`, 201, {
-    method: 'POST', token: accounts.freelancerA.token, json: firstProposalData,
+  const filesBeforeInvalidResumes = await resumeFiles()
+  await expectStatus('SVG resume rejected', `/api/jobs/${jobId}/proposals`, 400, {
+    method: 'POST', token: accounts.freelancerA.token,
+    body: multipartProposal(firstProposalData, 'blocked.svg', '<svg/>', 'image/svg+xml'),
   })
+  await expectStatus('TXT resume rejected', `/api/jobs/${jobId}/proposals`, 400, {
+    method: 'POST', token: accounts.freelancerA.token,
+    body: multipartProposal(firstProposalData, 'blocked.txt', 'plain text', 'text/plain'),
+  })
+  await expectStatus('oversized resume rejected', `/api/jobs/${jobId}/proposals`, 413, {
+    method: 'POST', token: accounts.freelancerA.token,
+    body: multipartProposal(firstProposalData, 'too-large.pdf', new Uint8Array(5 * 1024 * 1024 + 1)),
+  })
+  const filesAfterInvalidResumes = await resumeFiles()
+  if (filesAfterInvalidResumes.size !== filesBeforeInvalidResumes.size || [...filesAfterInvalidResumes].some((file) => !filesBeforeInvalidResumes.has(file))) {
+    throw new Error('invalid resume uploads left files behind')
+  }
+  const firstProposal = await expectStatus('freelancer submits proposal', `/api/jobs/${jobId}/proposals`, 201, {
+    method: 'POST', token: accounts.freelancerA.token,
+    body: multipartProposal(firstProposalData, `first-${stamp}.pdf`),
+  })
+  if (firstProposal.proposal.has_resume !== true || firstProposal.proposal.resume_url !== null || 'resume_filename' in firstProposal.proposal) {
+    throw new Error('proposal response leaked resume storage details or omitted metadata')
+  }
+  const filesWithFirstResume = await resumeFiles()
+  const firstResumeFile = [...filesWithFirstResume].find((file) => !filesBeforeInvalidResumes.has(file))
+  if (!firstResumeFile) throw new Error('valid resume was not stored')
   await expectStatus('duplicate proposal rejected', `/api/jobs/${jobId}/proposals`, 409, {
     method: 'POST', token: accounts.freelancerA.token, json: firstProposalData,
   })
   await expectStatus('freelancer withdraws proposal', `/api/proposals/${firstProposal.proposal.id}`, 200, {
     method: 'DELETE', token: accounts.freelancerA.token,
   })
+  if ((await resumeFiles()).has(firstResumeFile)) throw new Error('withdrawn proposal resume was not deleted')
   const chosenProposal = await expectStatus('freelancer reapplies', `/api/jobs/${jobId}/proposals`, 201, {
-    method: 'POST', token: accounts.freelancerA.token, json: firstProposalData,
+    method: 'POST', token: accounts.freelancerA.token,
+    body: multipartProposal(firstProposalData, `chosen-${stamp}.pdf`),
   })
+  const filesWithChosenResume = await resumeFiles()
+  const chosenResumeFile = [...filesWithChosenResume].find((file) => !filesBeforeInvalidResumes.has(file))
+  if (!chosenResumeFile) throw new Error('reapplied proposal resume was not stored')
   const competingProposal = await expectStatus('second freelancer submits proposal', `/api/jobs/${jobId}/proposals`, 201, {
     method: 'POST', token: accounts.freelancerB.token,
     json: { coverLetter: 'I can also deliver this temporary project.', proposedAmount: 250, estimatedDays: 15 },
@@ -498,6 +590,30 @@ try {
   if (proposals.length !== 2 || !proposals.some((p) => p.freelancer_skills === '' && p.freelancer_availability === 'Available' && p.freelancer_has_avatar === false && p.completed_projects_count === 0 && p.approved_milestones_count === 0)) {
     throw new Error('applicant list safe profile fields or counts mismatch')
   }
+  const clientProposalNotifications = await expectStatus('client receives proposal notifications', '/api/notifications?limit=50', 200, {
+    token: accounts.clientA.token,
+  })
+  if (!clientProposalNotifications.notifications.some((item) => item.type === 'proposal_received' && item.link_id === jobId)) {
+    throw new Error('proposal received notification missing')
+  }
+  const unrelatedClientNotifications = await expectStatus('proposal notification is private to job client', '/api/notifications?limit=50', 200, {
+    token: accounts.clientB.token,
+  })
+  if (unrelatedClientNotifications.notifications.some((item) => item.type === 'proposal_received' && item.link_id === jobId)) {
+    throw new Error('proposal notification sent to unrelated client')
+  }
+  const proposalWithResume = proposals.find((p) => p.id === chosenProposal.proposal.id)
+  if (!proposalWithResume?.has_resume || proposalWithResume.resume_url !== `/api/proposals/${chosenProposal.proposal.id}/resume` || 'resume_filename' in proposalWithResume) {
+    throw new Error('client applicant response has incorrect resume metadata')
+  }
+  const resumeDownload = await call(proposalWithResume.resume_url, { token: accounts.clientA.token })
+  if (resumeDownload.response.status !== 200 || !(resumeDownload.data instanceof Blob) || resumeDownload.response.headers.get('cache-control') !== 'private, no-store' || resumeDownload.response.headers.get('x-content-type-options') !== 'nosniff') {
+    throw new Error('owning client resume download headers or body mismatch')
+  }
+  completed.push('owning client resume download')
+  await expectStatus('uploading freelancer cannot download resume', proposalWithResume.resume_url, 403, { token: accounts.freelancerA.token })
+  await expectStatus('unrelated client cannot download resume', proposalWithResume.resume_url, 403, { token: accounts.clientB.token })
+  await expectStatus('unrelated freelancer cannot download resume', proposalWithResume.resume_url, 403, { token: accounts.freelancerB.token })
   await expectStatus('client B blocked from applicant list', `/api/jobs/${jobId}/proposals`, 403, { token: accounts.clientB.token })
   await expectStatus('client B blocked from proposal status edit', `/api/proposals/${chosenProposal.proposal.id}`, 403, {
     method: 'PATCH', token: accounts.clientB.token, json: { status: 'Shortlisted' },
@@ -517,7 +633,10 @@ try {
     json: { title: 'Forbidden', description: 'Forbidden', category: 'Development' },
   })
   const myProposals = await expectStatus('freelancer lists own proposals', '/api/proposals/mine', 200, { token: accounts.freelancerA.token })
-  if (!myProposals.some((p) => p.id === chosenProposal.proposal.id && p.job_title === `Edited smoke job ${stamp}`)) throw new Error('own proposal summary mismatch')
+  const myChosenProposal = myProposals.find((p) => p.id === chosenProposal.proposal.id)
+  if (!myChosenProposal || myChosenProposal.job_title !== `Edited smoke job ${stamp}` || myChosenProposal.resume_url !== null || myChosenProposal.payment_type !== 'Hourly' || Number(myChosenProposal.estimated_hours) !== 4 || 'resume_filename' in myChosenProposal) {
+    throw new Error('own proposal summary or private resume metadata mismatch')
+  }
   await expectStatus('client shortlists proposal', `/api/proposals/${chosenProposal.proposal.id}`, 200, {
     method: 'PATCH', token: accounts.clientA.token, json: { status: 'Shortlisted' },
   })
@@ -528,11 +647,38 @@ try {
     method: 'POST', token: accounts.clientA.token, json: { createInitialMilestone: true },
   })
   projectIds.add(hire.project.id)
-  if (hire.proposal.status !== 'Accepted' || hire.job.status !== 'Hired' || hire.milestone?.status !== 'Pending' || hire.milestone?.escrow_status != null || Number(hire.milestone?.amount) !== 215.75 || hire.milestone?.due_date?.slice(0, 10) !== '2027-02-01') {
+  if (hire.proposal.status !== 'Accepted' || hire.job.status !== 'Hired' || hire.job.payment_type !== 'Hourly' || Number(hire.job.estimated_hours) !== 4 || hire.milestone?.status !== 'Pending' || hire.milestone?.escrow_status != null || Number(hire.milestone?.amount) !== 863 || hire.milestone?.due_date?.slice(0, 10) !== '2027-02-01' || !hire.milestone.description.includes('hourly rate 215.75')) {
     throw new Error('atomic hire response or initial milestone mismatch')
   }
   const hiredJobDetail = await expectStatus('applicant can read hired job detail', `/api/jobs/${jobId}`, 200, { token: accounts.freelancerA.token })
   if (hiredJobDetail.job.status !== 'Hired' || hiredJobDetail.job.my_proposal_status !== 'Accepted') throw new Error('hired applicant job detail mismatch')
+  const hiredNotifications = await expectStatus('hired freelancer receives hire notification', '/api/notifications?limit=50', 200, {
+    token: accounts.freelancerA.token,
+  })
+  const hiredNotification = hiredNotifications.notifications.find((item) => item.type === 'hired' && item.link_id === hire.project.id)
+  if (!hiredNotification) throw new Error('hired notification missing')
+  const jobPostedNotification = hiredNotifications.notifications.find((item) => item.type === 'job_posted' && item.link_id === jobId)
+  if (!jobPostedNotification) throw new Error('job posted notification missing from freelancer inbox')
+  const beforeRead = hiredNotifications.unread_count
+  const markedRead = await expectStatus('mark notification read decrements unread count', `/api/notifications/${jobPostedNotification.id}/read`, 200, {
+    method: 'PATCH', token: accounts.freelancerA.token,
+  })
+  if (markedRead.notification.is_read !== true || markedRead.unread_count !== beforeRead - 1) throw new Error('notification read count did not decrement')
+  await expectStatus('wrong user cannot mark notification read', `/api/notifications/${hiredNotification.id}/read`, 403, {
+    method: 'PATCH', token: accounts.clientB.token,
+  })
+  const readAll = await expectStatus('mark all notifications read', '/api/notifications/read-all', 200, {
+    method: 'POST', token: accounts.freelancerA.token,
+  })
+  if (readAll.unread_count !== 0) throw new Error('mark all notifications did not reset unread count')
+  const deletedNotification = await expectStatus('delete notification', `/api/notifications/${jobPostedNotification.id}`, 200, {
+    method: 'DELETE', token: accounts.freelancerA.token,
+  })
+  if (deletedNotification.unread_count !== 0) throw new Error('notification deletion returned incorrect unread count')
+  const afterNotificationDelete = await expectStatus('deleted notification is absent', '/api/notifications?limit=50', 200, {
+    token: accounts.freelancerA.token,
+  })
+  if (afterNotificationDelete.notifications.some((item) => item.id === jobPostedNotification.id)) throw new Error('deleted notification remained in inbox')
   const hiredApplicants = await expectStatus('competing proposal rejected after hire', `/api/jobs/${jobId}/proposals`, 200, { token: accounts.clientA.token })
   if (hiredApplicants.find((p) => p.id === competingProposal.proposal.id)?.status !== 'Rejected') throw new Error('competing proposal was not rejected')
   await expectStatus('hired job cannot be edited', `/api/jobs/${jobId}`, 409, {
@@ -554,13 +700,35 @@ try {
   })
   const openCascadeJob = await expectStatus('client B creates open cascade test job', '/api/jobs', 201, {
     method: 'POST', token: accounts.clientB.token,
-    json: { title: `Open cascade smoke job ${stamp}`, description: 'Temporary open cascade test', category: 'Testing' },
+    json: {
+      title: `Open cascade smoke job ${stamp}`, description: 'Temporary open cascade test', category: 'Testing',
+      paymentType: 'Hourly', estimatedHours: 2.5,
+    },
   })
   jobIds.add(openCascadeJob.job.id)
+  if (openCascadeJob.job.payment_type !== 'Hourly' || Number(openCascadeJob.job.estimated_hours) !== 2.5) throw new Error('hourly job creation mismatch')
   await expectStatus('freelancer B applies to open cascade job', `/api/jobs/${openCascadeJob.job.id}/proposals`, 201, {
     method: 'POST', token: accounts.freelancerB.token,
     json: { coverLetter: 'Temporary open cascade proposal', proposedAmount: 22, estimatedDays: 3 },
   })
+  const resumeCleanupJob = await expectStatus('client B creates resume cleanup job', '/api/jobs', 201, {
+    method: 'POST', token: accounts.clientB.token,
+    json: { title: `Resume cleanup job ${stamp}`, description: 'Temporary resume cleanup', category: 'Testing' },
+  })
+  jobIds.add(resumeCleanupJob.job.id)
+  const resumeCleanupBefore = await resumeFiles()
+  const resumeCleanupProposal = await expectStatus('freelancer B attaches resume for job cleanup', `/api/jobs/${resumeCleanupJob.job.id}/proposals`, 201, {
+    method: 'POST', token: accounts.freelancerB.token,
+    body: multipartProposal({ coverLetter: 'Resume cleanup proposal', proposedAmount: 30, estimatedDays: 3 }, `cleanup-${stamp}.pdf`),
+  })
+  const resumeCleanupAfter = await resumeFiles()
+  const resumeCleanupFilename = [...resumeCleanupAfter].find((file) => !resumeCleanupBefore.has(file))
+  if (!resumeCleanupFilename) throw new Error('job cleanup test resume was not stored')
+  await expectStatus('job deletion removes attached resumes', `/api/jobs/${resumeCleanupJob.job.id}`, 200, {
+    method: 'DELETE', token: accounts.clientB.token,
+  })
+  if ((await resumeFiles()).has(resumeCleanupFilename)) throw new Error('deleted job resume remained on disk')
+  void resumeCleanupProposal
 
   await expectStatus('profile update', '/api/me', 200, {
     method: 'PATCH',
@@ -664,6 +832,7 @@ try {
     method: 'DELETE', token: accounts.clientA.token, json: { password: clientPassword },
   })
   clientADeleted = true
+  if ((await resumeFiles()).has(chosenResumeFile)) throw new Error('client account deletion did not clean up proposal resume')
   await expectStatus('deleted hired job is gone', `/api/jobs/${jobId}`, 404, { token: accounts.freelancerA.token })
 
   await expectStatus('health after workflows', '/api/health', 200)

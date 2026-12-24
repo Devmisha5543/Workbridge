@@ -102,6 +102,8 @@ CREATE TABLE IF NOT EXISTS jobs (
   skills VARCHAR(255) NULL,
   budget_min DECIMAL(10, 2) NULL,
   budget_max DECIMAL(10, 2) NULL,
+  payment_type ENUM('One-time', 'Hourly') NOT NULL DEFAULT 'One-time',
+  estimated_hours DECIMAL(7, 2) NULL,
   deadline DATE NULL,
   status ENUM('Open', 'Hired', 'Closed') NOT NULL DEFAULT 'Open',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -117,10 +119,28 @@ CREATE TABLE IF NOT EXISTS proposals (
   cover_letter TEXT NOT NULL,
   proposed_amount DECIMAL(10, 2) NOT NULL,
   estimated_days INT UNSIGNED NOT NULL,
+  resume_filename VARCHAR(255) NULL,
+  resume_original_name VARCHAR(255) NULL,
+  resume_size INT UNSIGNED NULL,
+  resume_mime_type VARCHAR(100) NULL,
   status ENUM('Pending', 'Shortlisted', 'Accepted', 'Rejected') NOT NULL DEFAULT 'Pending',
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   UNIQUE KEY uq_job_freelancer (job_id, freelancer_id),
   INDEX idx_proposals_freelancer_status (freelancer_id, status),
   FOREIGN KEY (job_id) REFERENCES jobs(id) ON DELETE CASCADE,
   FOREIGN KEY (freelancer_id) REFERENCES users(id) ON DELETE CASCADE
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS notifications (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  type VARCHAR(50) NOT NULL,
+  title VARCHAR(150) NOT NULL,
+  message VARCHAR(500) NOT NULL,
+  link_type ENUM('job', 'project', 'milestone', 'proposal') NULL,
+  link_id INT NULL,
+  is_read TINYINT(1) NOT NULL DEFAULT 0,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  INDEX idx_notifications_user_read_created (user_id, is_read, created_at),
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 ) ENGINE=InnoDB;

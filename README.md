@@ -15,9 +15,9 @@ Versions and dependency ranges are recorded in `client/package.json` and `server
 
 ## Features
 
-**Clients** can register and sign in, browse freelancer profiles, post and manage jobs, review proposals, shortlist or reject applicants, hire a freelancer into a project, and optionally create an unfunded initial milestone. They can also manage assigned projects, scope and fund milestones in the simulated escrow ledger, review deliverables, approve or request revisions, and manage their profile and account.
+**Clients** can register and sign in, browse freelancer profiles, post and manage one-time or hourly jobs, review proposals and attached resumes, shortlist or reject applicants, hire a freelancer into a project, and optionally create an unfunded initial milestone. They receive in-app notifications for proposals and submitted milestones. They can also manage assigned projects, scope and fund milestones in the simulated escrow ledger, review deliverables, approve or request revisions, and manage their profile and account.
 
-**Freelancers** can register and sign in, browse and search open jobs, submit and manage proposals, share profile skills, portfolio, hourly rate, and availability, view assigned projects and milestones, submit deliverables, log and manage project time, and manage their account.
+**Freelancers** can register and sign in, browse and search open jobs, submit and manage proposals with an optional PDF, DOC, or DOCX resume, share profile skills, portfolio, hourly rate, and availability, and receive notifications for new jobs and hires. They can view assigned projects and milestones, submit deliverables, log and manage project time, and manage their account.
 
 Both roles can view project details and accessible milestone/review information. Avatar files are private and served only to the owner, project participants, and clients viewing freelancer profiles.
 
@@ -38,6 +38,7 @@ Both roles can view project details and accessible milestone/review information.
    ```bash
    mysql -u root -p workbridge < server/migrations/001_add_profile_fields.sql
    mysql -u root -p workbridge < server/migrations/002_add_jobs_and_proposals.sql
+   mysql -u root -p workbridge < server/migrations/003_add_resume_payment_notifications.sql
    ```
 
    Skip migrations for a fresh database initialized from the current `server/schema.sql`, because it already includes those fields and tables.
@@ -73,15 +74,16 @@ Both roles can view project details and accessible milestone/review information.
 - **Authentication and profile:** `POST /api/register`, `POST /api/login`, `GET /api/me`, `PATCH /api/me`, `PATCH /api/me/password`, `DELETE /api/me`
 - **Avatars:** `POST /api/me/avatar`, `DELETE /api/me/avatar`, `GET /api/users/:id/avatar`
 - **Freelancers and profiles:** `GET /api/freelancers`, `GET /api/freelancers/:id`
-- **Job board:** `POST /api/jobs`, `GET /api/jobs/mine`, `GET /api/jobs` (freelancer search with `q`, `category`, `minBudget`, `maxBudget`, and `sort=newest|budget_high|budget_low|deadline`), `GET/PATCH/DELETE /api/jobs/:id`
-- **Proposals and hiring:** `POST /api/jobs/:id/proposals`, `GET /api/proposals/mine`, `DELETE /api/proposals/:id`, `GET /api/jobs/:id/proposals`, `PATCH /api/proposals/:id`, `POST /api/proposals/:id/accept`
+- **Job board:** `POST /api/jobs` (optional `paymentType: 'One-time' | 'Hourly'`, `estimatedHours`), `GET /api/jobs/mine`, `GET /api/jobs` (freelancer search with `q`, `category`, `minBudget`, `maxBudget`, and `sort=newest|budget_high|budget_low|deadline`), `GET/PATCH/DELETE /api/jobs/:id`
+- **Proposals, resumes, and hiring:** `POST /api/jobs/:id/proposals` (optional PDF/DOC/DOCX `resume` upload), `GET /api/proposals/mine`, `DELETE /api/proposals/:id`, `GET /api/jobs/:id/proposals`, `GET /api/proposals/:id/resume` (owning client only), `PATCH /api/proposals/:id`, `POST /api/proposals/:id/accept`
+- **Notifications:** `GET /api/notifications`, `PATCH /api/notifications/:id/read`, `POST /api/notifications/read-all`, `DELETE /api/notifications/:id`
 - **Projects:** `GET /api/projects`, `POST /api/projects`, `GET/PATCH/DELETE /api/projects/:id`
 - **Milestones and simulated escrow:** `POST /api/projects/:id/milestones`, `PATCH/DELETE /api/milestones/:id`, `POST /api/milestones/:id/fund`
 - **Deliverables and reviews:** `POST /api/milestones/:id/submissions`, `GET /api/milestones/:id/submissions`, `GET /api/submissions/:id/download`, `GET/POST /api/milestones/:id/reviews`
 - **Time entries:** `POST /api/projects/:id/time-entries`, `PATCH/DELETE /api/time-entries/:id`
 - **Health:** `GET /api/health`
 
-Routes enforce JWT authentication, role checks, and resource ownership where applicable. Hiring atomically accepts one proposal, rejects competing pending or shortlisted proposals, marks the job hired, and creates its project; an optional initial milestone is pending and unfunded. Login and registration are rate limited. Uploaded deliverables are limited to 10 MB; avatars are limited to 2 MB.
+Routes enforce JWT authentication, role checks, and resource ownership where applicable. Resume downloads are restricted to the client who owns the proposal's job. Hiring atomically accepts one proposal, rejects competing pending or shortlisted proposals, marks the job hired, and creates its project; an optional initial milestone is pending and unfunded. Hourly jobs can use estimated hours to calculate that initial milestone amount. Login and registration are rate limited. Uploaded deliverables are limited to 10 MB, resumes to 5 MB, and avatars to 2 MB.
 
 ## Deployment
 

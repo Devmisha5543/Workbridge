@@ -293,6 +293,68 @@ export function IconExternalLink({ size = 14, className }) {
   )
 }
 
+export function IconBell({ size = 17, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M15 7.5A5 5 0 0 0 5 7.5C5 11.6 3.2 13.2 3.2 13.2H16.8S15 11.6 15 7.5Z" />
+      <path d="M8.4 16A1.8 1.8 0 0 0 11.6 16" />
+    </SvgBase>
+  )
+}
+
+export function IconChevronLeft({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M12.2 4.8L7 10L12.2 15.2" />
+    </SvgBase>
+  )
+}
+
+export function IconChevronRight({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M7.8 4.8L13 10L7.8 15.2" />
+    </SvgBase>
+  )
+}
+
+export function IconTag({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M3 10.6V4.2C3 3.5 3.5 3 4.2 3H10.6L17 9.4L10.6 15.8L3 10.6Z" />
+      <circle cx="6.8" cy="6.8" r="1" fill="currentColor" stroke="none" />
+    </SvgBase>
+  )
+}
+
+export function IconDollarSign({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M10 2.8V17.2" />
+      <path d="M13.5 6.2C13.5 4.8 12 4 10 4C8 4 6.5 4.9 6.5 6.3C6.5 7.8 8 8.6 10 9C12 9.4 13.5 10.2 13.5 11.8C13.5 13.4 12 14.4 10 14.4C8 14.4 6.5 13.5 6.5 12" />
+    </SvgBase>
+  )
+}
+
+export function IconUsers({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <circle cx="7.8" cy="7.2" r="2.8" />
+      <path d="M2.8 16C2.8 13.5 5 11.8 7.8 11.8C10.6 11.8 12.8 13.5 12.8 16" />
+      <path d="M13.2 4.8A2.6 2.6 0 0 1 13.2 9.6" />
+      <path d="M14.4 12.1C16 12.6 17.2 14 17.2 15.8" />
+    </SvgBase>
+  )
+}
+
+export function IconPaperclip({ size = 14, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M15.8 9.2L9.2 15.8A3.5 3.5 0 0 1 4.2 10.8L11.2 3.8A2.3 2.3 0 0 1 14.5 7.1L7.5 14.1A1.1 1.1 0 0 1 5.9 12.5L12.3 6.1" />
+    </SvgBase>
+  )
+}
+
 export function ProjectIcon({ icon, size = 18, className }) {
   if (icon === 'briefcase') return <IconBriefcase size={size} className={className} />
   if (icon === 'layers') return <IconLayers size={size} className={className} />

@@ -1256,6 +1256,31 @@ export function SettingsView({
           </p>
         </div>
 
+        <div className="appearance-switch-row">
+          <div>
+            <p className="appearance-switch-title">Dark mode</p>
+            <p className="field-hint">
+              Switch between calm Light and stepped Dark monochrome surfaces.
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={theme === 'dark'}
+            aria-label="Dark mode"
+            className={`theme-switch${theme === 'dark' ? ' is-dark' : ''}`}
+            onClick={() => onChangeTheme(theme === 'dark' ? 'light' : 'dark')}
+          >
+            <span className="theme-switch-icon is-sun" aria-hidden="true">
+              <IconSun size={11} />
+            </span>
+            <span className="theme-switch-icon is-moon" aria-hidden="true">
+              <IconMoon size={11} />
+            </span>
+            <span className="theme-switch-thumb" aria-hidden="true" />
+          </button>
+        </div>
+
         <div
           className="theme-options-grid"
           role="group"

@@ -98,6 +98,21 @@ function isValidDateOnly(value) {
   return !Number.isNaN(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 }
 
+function parseEstimatedHours(value) {
+  if (value === undefined || value === null || value === '') return { valid: true, value: null };
+  if (typeof value !== 'number' && typeof value !== 'string') return { valid: false, value: null };
+  if (typeof value === 'string' && !value.trim()) return { valid: false, value: null };
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric) || numeric < 0.01 || numeric > 9999.99) {
+    return { valid: false, value: null };
+  }
+  const rounded = Number(numeric.toFixed(2));
+  return {
+    valid: rounded >= 0.01 && rounded <= 9999.99,
+    value: rounded,
+  };
+}
+
 function toPublicJob(row, includeApplication = false) {
   const job = {
     id: row.id,
@@ -109,6 +124,10 @@ function toPublicJob(row, includeApplication = false) {
     skills: row.skills || '',
     budget_min: row.budget_min,
     budget_max: row.budget_max,
+    payment_type: row.payment_type || 'One-time',
+    estimated_hours: row.estimated_hours !== null && row.estimated_hours !== undefined
+      ? row.estimated_hours
+      : null,
     deadline: row.deadline,
     status: row.status,
     created_at: row.created_at,
@@ -119,6 +138,46 @@ function toPublicJob(row, includeApplication = false) {
     job.my_proposal_status = row.my_proposal_status || null;
   }
   return job;
+}
+
+async function createNotifications(executor, rows) {
+  if (!Array.isArray(rows) || rows.length === 0) return;
+  const values = [];
+  const tuples = rows.map((row) => {
+    values.push(
+      row.userId,
+      row.type,
+      String(row.title || '').slice(0, 150),
+      String(row.message || '').slice(0, 500),
+      row.linkType ?? null,
+      row.linkId ?? null
+    );
+    return '(?, ?, ?, ?, ?, ?)';
+  });
+  await executor.execute(
+    `INSERT INTO notifications (user_id, type, title, message, link_type, link_id)
+     VALUES ${tuples.join(', ')}`,
+    values
+  );
+}
+
+function toPublicProposal(row, resumeUrl = null) {
+  return {
+    id: row.id,
+    job_id: row.job_id,
+    freelancer_id: row.freelancer_id,
+    cover_letter: row.cover_letter,
+    proposed_amount: row.proposed_amount,
+    estimated_days: row.estimated_days,
+    status: row.status,
+    created_at: row.created_at,
+    has_resume: Boolean(row.resume_filename),
+    resume_original_name: row.resume_original_name || null,
+    resume_size: row.resume_size !== null && row.resume_size !== undefined
+      ? Number(row.resume_size)
+      : null,
+    resume_url: row.resume_filename ? resumeUrl : null,
+  };
 }
 
 function requireAuth(req, res, next) {
@@ -602,6 +661,14 @@ app.get('/api/freelancers/:id', requireAuth, async (req, res) => {
 
 app.post('/api/jobs', requireAuth, requireRole('client'), async (req, res) => {
   const { title, description, category, skills, budgetMin, budgetMax, deadline } = req.body || {};
+  const paymentType = req.body?.paymentType === undefined ? 'One-time' : req.body.paymentType;
+  const estimatedHours = parseEstimatedHours(req.body?.estimatedHours);
+  if (paymentType !== 'One-time' && paymentType !== 'Hourly') {
+    return res.status(400).json({ error: "paymentType must be 'One-time' or 'Hourly'" });
+  }
+  if (!estimatedHours.valid) {
+    return res.status(400).json({ error: 'estimatedHours must be between 0.01 and 9999.99' });
+  }
   if (typeof title !== 'string' || !title.trim()) {
     return res.status(400).json({ error: 'title is required' });
   }
@@ -648,25 +715,45 @@ app.post('/api/jobs', requireAuth, requireRole('client'), async (req, res) => {
     cleanDeadline = deadline.trim();
   }
 
+  let conn;
   try {
-    const [result] = await db.execute(
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+    const [result] = await conn.execute(
       `INSERT INTO jobs
-         (client_id, title, description, category, skills, budget_min, budget_max, deadline)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-      [req.user.id, title.trim(), description.trim(), category.trim(), cleanSkills, min.value, max.value, cleanDeadline]
+         (client_id, title, description, category, skills, budget_min, budget_max,
+          payment_type, estimated_hours, deadline)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        req.user.id, title.trim(), description.trim(), category.trim(), cleanSkills,
+        min.value, max.value, paymentType,
+        paymentType === 'Hourly' ? estimatedHours.value : null,
+        cleanDeadline,
+      ]
     );
-    const [rows] = await db.execute(
+    const [rows] = await conn.execute(
       `SELECT j.id, j.client_id, u.name AS client_name, j.title, j.description,
-              j.category, j.skills, j.budget_min, j.budget_max, j.deadline,
+              j.category, j.skills, j.budget_min, j.budget_max,
+              j.payment_type, j.estimated_hours, j.deadline,
               j.status, j.created_at, 0 AS proposal_count
        FROM jobs j JOIN users u ON u.id = j.client_id
        WHERE j.id = ?`,
       [result.insertId]
     );
+    await conn.execute(
+      `INSERT INTO notifications (user_id, type, title, message, link_type, link_id)
+       SELECT id, 'job_posted', 'New job posted', ?, 'job', ?
+       FROM users WHERE role = 'freelancer'`,
+      [`${title.trim()} (${paymentType})`, result.insertId]
+    );
+    await conn.commit();
     return res.status(201).json({ job: toPublicJob(rows[0]) });
   } catch (err) {
+    if (conn) await conn.rollback();
     console.error('Create job error:', err);
     return res.status(500).json({ error: 'Could not create job' });
+  } finally {
+    if (conn) conn.release();
   }
 });
 
@@ -674,7 +761,8 @@ app.get('/api/jobs/mine', requireAuth, requireRole('client'), async (req, res) =
   try {
     const [rows] = await db.execute(
       `SELECT j.id, j.client_id, u.name AS client_name, j.title, j.description,
-              j.category, j.skills, j.budget_min, j.budget_max, j.deadline,
+              j.category, j.skills, j.budget_min, j.budget_max,
+              j.payment_type, j.estimated_hours, j.deadline,
               j.status, j.created_at,
               (SELECT COUNT(*) FROM proposals p WHERE p.job_id = j.id) AS proposal_count
        FROM jobs j JOIN users u ON u.id = j.client_id
@@ -736,7 +824,8 @@ app.get('/api/jobs', requireAuth, requireRole('freelancer'), async (req, res) =>
   try {
     const [rows] = await db.execute(
       `SELECT j.id, j.client_id, u.name AS client_name, j.title, j.description,
-              j.category, j.skills, j.budget_min, j.budget_max, j.deadline,
+              j.category, j.skills, j.budget_min, j.budget_max,
+              j.payment_type, j.estimated_hours, j.deadline,
               j.status, j.created_at,
               (SELECT COUNT(*) FROM proposals all_p WHERE all_p.job_id = j.id) AS proposal_count,
               EXISTS(SELECT 1 FROM proposals mine WHERE mine.job_id = j.id AND mine.freelancer_id = ?) AS has_applied,
@@ -760,7 +849,8 @@ app.get('/api/jobs/:id', requireAuth, async (req, res) => {
   try {
     const [rows] = await db.execute(
       `SELECT j.id, j.client_id, u.name AS client_name, j.title, j.description,
-              j.category, j.skills, j.budget_min, j.budget_max, j.deadline,
+              j.category, j.skills, j.budget_min, j.budget_max,
+              j.payment_type, j.estimated_hours, j.deadline,
               j.status, j.created_at,
               (SELECT COUNT(*) FROM proposals p WHERE p.job_id = j.id) AS proposal_count,
               EXISTS(SELECT 1 FROM proposals mine WHERE mine.job_id = j.id AND mine.freelancer_id = ?) AS has_applied,
@@ -806,6 +896,15 @@ app.patch('/api/jobs/:id', requireAuth, requireRole('client'), async (req, res) 
   if (body.status !== undefined && body.status !== 'Open' && body.status !== 'Closed') {
     return res.status(400).json({ error: "status must be 'Open' or 'Closed'" });
   }
+  if (body.paymentType !== undefined && body.paymentType !== 'One-time' && body.paymentType !== 'Hourly') {
+    return res.status(400).json({ error: "paymentType must be 'One-time' or 'Hourly'" });
+  }
+  const parsedHours = body.estimatedHours === undefined
+    ? null
+    : parseEstimatedHours(body.estimatedHours);
+  if (parsedHours && !parsedHours.valid) {
+    return res.status(400).json({ error: 'estimatedHours must be between 0.01 and 9999.99' });
+  }
   const parseBudget = (value) => {
     if (value === null || value === '') return { valid: true, value: null };
     if (typeof value !== 'number' && typeof value !== 'string') return { valid: false, value: null };
@@ -849,6 +948,10 @@ app.patch('/api/jobs/:id', requireAuth, requireRole('client'), async (req, res) 
     }
     const nextMin = min ? min.value : job.budget_min;
     const nextMax = max ? max.value : job.budget_max;
+    const nextPaymentType = body.paymentType === undefined ? job.payment_type : body.paymentType;
+    const nextEstimatedHours = nextPaymentType === 'One-time'
+      ? null
+      : (parsedHours ? parsedHours.value : job.estimated_hours);
     if (nextMin !== null && nextMax !== null && Number(nextMax) < Number(nextMin)) {
       await conn.rollback();
       return res.status(400).json({ error: 'budgetMax must be greater than or equal to budgetMin' });
@@ -862,10 +965,12 @@ app.patch('/api/jobs/:id', requireAuth, requireRole('client'), async (req, res) 
       ['skills', 'skills', cleanSkills],
       ['budgetMin', 'budget_min', min?.value],
       ['budgetMax', 'budget_max', max?.value],
+      ['paymentType', 'payment_type', nextPaymentType],
+      ['estimatedHours', 'estimated_hours', nextEstimatedHours],
       ['deadline', 'deadline', cleanDeadline],
       ['status', 'status', body.status],
     ]) {
-      if (body[key] !== undefined) {
+      if (body[key] !== undefined || (key === 'estimatedHours' && body.paymentType === 'One-time')) {
         updates.push(`${column} = ?`);
         values.push(value);
       }
@@ -876,7 +981,8 @@ app.patch('/api/jobs/:id', requireAuth, requireRole('client'), async (req, res) 
     }
     const [updatedRows] = await conn.execute(
       `SELECT j.id, j.client_id, u.name AS client_name, j.title, j.description,
-              j.category, j.skills, j.budget_min, j.budget_max, j.deadline,
+              j.category, j.skills, j.budget_min, j.budget_max,
+              j.payment_type, j.estimated_hours, j.deadline,
               j.status, j.created_at,
               (SELECT COUNT(*) FROM proposals p WHERE p.job_id = j.id) AS proposal_count
        FROM jobs j JOIN users u ON u.id = j.client_id WHERE j.id = ?`,
@@ -913,8 +1019,13 @@ app.delete('/api/jobs/:id', requireAuth, requireRole('client'), async (req, res)
       await conn.rollback();
       return res.status(409).json({ error: 'Hired jobs cannot be deleted' });
     }
+    const [resumeRows] = await conn.execute(
+      'SELECT resume_filename FROM proposals WHERE job_id = ? AND resume_filename IS NOT NULL',
+      [jobId]
+    );
     await conn.execute('DELETE FROM jobs WHERE id = ?', [jobId]);
     await conn.commit();
+    resumeRows.forEach((row) => removeResumeFile(row.resume_filename));
     return res.status(200).json({ message: 'Job deleted', id: jobId });
   } catch (err) {
     if (conn) await conn.rollback();
@@ -925,61 +1036,106 @@ app.delete('/api/jobs/:id', requireAuth, requireRole('client'), async (req, res)
   }
 });
 
-app.post('/api/jobs/:id/proposals', requireAuth, requireRole('freelancer'), async (req, res) => {
-  const jobId = Number(req.params.id);
-  if (!Number.isInteger(jobId) || jobId <= 0) return res.status(400).json({ error: 'Invalid job ID' });
-  const { coverLetter, proposedAmount, estimatedDays } = req.body || {};
-  if (typeof coverLetter !== 'string' || !coverLetter.trim()) {
-    return res.status(400).json({ error: 'coverLetter is required' });
-  }
-  if (coverLetter.trim().length > 3000) return res.status(400).json({ error: 'coverLetter must be 3000 characters or fewer' });
-  if (typeof proposedAmount !== 'number' && typeof proposedAmount !== 'string') {
-    return res.status(400).json({ error: 'proposedAmount must be between 0.01 and 999999.99' });
-  }
-  const parsedAmount = Number(proposedAmount);
-  const amount = Number.isFinite(parsedAmount) ? Number(parsedAmount.toFixed(2)) : NaN;
-  if (!Number.isFinite(parsedAmount) || parsedAmount < 0.01 || parsedAmount > 999999.99 || !Number.isFinite(amount) || amount < 0.01 || amount > 999999.99) {
-    return res.status(400).json({ error: 'proposedAmount must be between 0.01 and 999999.99' });
-  }
-  if (!Number.isInteger(estimatedDays) || estimatedDays < 1 || estimatedDays > 3650) {
-    return res.status(400).json({ error: 'estimatedDays must be an integer from 1 to 3650' });
-  }
-  let conn;
-  try {
-    conn = await db.getConnection();
-    await conn.beginTransaction();
-    const [jobRows] = await conn.execute('SELECT id, status FROM jobs WHERE id = ? FOR UPDATE', [jobId]);
-    if (jobRows.length === 0) {
-      await conn.rollback();
-      return res.status(404).json({ error: 'Job not found' });
+app.post('/api/jobs/:id/proposals', requireAuth, requireRole('freelancer'), (req, res) => {
+  const submitProposal = async (uploadError = null) => {
+    const uploadedFilename = req.file?.filename;
+    const reject = (status, error) => {
+      removeResumeFile(uploadedFilename);
+      return res.status(status).json({ error });
+    };
+    if (uploadError instanceof multer.MulterError) {
+      return reject(uploadError.code === 'LIMIT_FILE_SIZE' ? 413 : 400,
+        uploadError.code === 'LIMIT_FILE_SIZE' ? 'Resume must be 5 MB or smaller' : uploadError.message);
     }
-    if (jobRows[0].status !== 'Open') {
-      await conn.rollback();
-      return res.status(409).json({ error: 'This job is no longer accepting proposals' });
+    if (uploadError) return reject(400, uploadError.message);
+
+    const jobId = Number(req.params.id);
+    if (!Number.isInteger(jobId) || jobId <= 0) return reject(400, 'Invalid job ID');
+    const body = req.body || {};
+    const { coverLetter, proposedAmount, estimatedDays } = body;
+    if (typeof coverLetter !== 'string' || !coverLetter.trim()) {
+      return reject(400, 'coverLetter is required');
     }
-    const [result] = await conn.execute(
-      `INSERT INTO proposals (job_id, freelancer_id, cover_letter, proposed_amount, estimated_days)
-       VALUES (?, ?, ?, ?, ?)`,
-      [jobId, req.user.id, coverLetter.trim(), amount, estimatedDays]
-    );
-    const [proposalRows] = await conn.execute(
-      `SELECT id, job_id, freelancer_id, cover_letter, proposed_amount,
-              estimated_days, status, created_at
-       FROM proposals WHERE id = ?`,
-      [result.insertId]
-    );
-    await conn.commit();
-    return res.status(201).json({ proposal: proposalRows[0] });
-  } catch (err) {
-    if (conn) await conn.rollback();
-    if (err.code === 'ER_DUP_ENTRY') {
-      return res.status(409).json({ error: 'You have already applied to this job' });
+    if (coverLetter.trim().length > 3000) return reject(400, 'coverLetter must be 3000 characters or fewer');
+    if ((typeof proposedAmount !== 'number' && typeof proposedAmount !== 'string') ||
+        (typeof proposedAmount === 'string' && !proposedAmount.trim())) {
+      return reject(400, 'proposedAmount must be between 0.01 and 999999.99');
     }
-    console.error('Create proposal error:', err);
-    return res.status(500).json({ error: 'Could not submit proposal' });
-  } finally {
-    if (conn) conn.release();
+    const parsedAmount = Number(proposedAmount);
+    const amount = Number.isFinite(parsedAmount) ? Number(parsedAmount.toFixed(2)) : NaN;
+    if (!Number.isFinite(parsedAmount) || parsedAmount < 0.01 || parsedAmount > 999999.99 || !Number.isFinite(amount) || amount < 0.01 || amount > 999999.99) {
+      return reject(400, 'proposedAmount must be between 0.01 and 999999.99');
+    }
+    const parsedDays = typeof estimatedDays === 'string' && /^\d+$/.test(estimatedDays)
+      ? Number(estimatedDays)
+      : estimatedDays;
+    if (!Number.isInteger(parsedDays) || parsedDays < 1 || parsedDays > 3650) {
+      return reject(400, 'estimatedDays must be an integer from 1 to 3650');
+    }
+
+    let conn;
+    try {
+      conn = await db.getConnection();
+      await conn.beginTransaction();
+      const [jobRows] = await conn.execute(
+        'SELECT id, client_id, title, status FROM jobs WHERE id = ? FOR UPDATE',
+        [jobId]
+      );
+      if (jobRows.length === 0) {
+        await conn.rollback();
+        return reject(404, 'Job not found');
+      }
+      const job = jobRows[0];
+      if (job.status !== 'Open') {
+        await conn.rollback();
+        return reject(409, 'This job is no longer accepting proposals');
+      }
+      const [freelancerRows] = await conn.execute('SELECT name FROM users WHERE id = ?', [req.user.id]);
+      const originalName = req.file ? sanitizeOriginalFilename(req.file.originalname) : null;
+      const [result] = await conn.execute(
+        `INSERT INTO proposals
+           (job_id, freelancer_id, cover_letter, proposed_amount, estimated_days,
+            resume_filename, resume_original_name, resume_size, resume_mime_type)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          jobId, req.user.id, coverLetter.trim(), amount, parsedDays,
+          req.file?.filename || null, originalName, req.file?.size ?? null, req.file?.mimetype || null,
+        ]
+      );
+      await createNotifications(conn, [{
+        userId: job.client_id,
+        type: 'proposal_received',
+        title: 'New proposal received',
+        message: `${freelancerRows[0]?.name || 'A freelancer'} applied to "${job.title}"`,
+        linkType: 'job',
+        linkId: job.id,
+      }]);
+      const [proposalRows] = await conn.execute(
+        `SELECT id, job_id, freelancer_id, cover_letter, proposed_amount,
+                estimated_days, status, created_at, resume_filename,
+                resume_original_name, resume_size
+         FROM proposals WHERE id = ?`,
+        [result.insertId]
+      );
+      await conn.commit();
+      return res.status(201).json({ proposal: toPublicProposal(proposalRows[0]) });
+    } catch (err) {
+      if (conn) await conn.rollback();
+      removeResumeFile(uploadedFilename);
+      if (err.code === 'ER_DUP_ENTRY') {
+        return res.status(409).json({ error: 'You have already applied to this job' });
+      }
+      console.error('Create proposal error:', err);
+      return res.status(500).json({ error: 'Could not submit proposal' });
+    } finally {
+      if (conn) conn.release();
+    }
+  };
+
+  if (req.is('multipart/form-data')) {
+    return resumeUpload.single('resume')(req, res, (err) => { void submitProposal(err); });
   }
+  return submitProposal();
 });
 
 app.get('/api/proposals/mine', requireAuth, requireRole('freelancer'), async (req, res) => {
@@ -987,9 +1143,10 @@ app.get('/api/proposals/mine', requireAuth, requireRole('freelancer'), async (re
     const [rows] = await db.execute(
       `SELECT p.id, p.job_id, p.freelancer_id, p.cover_letter,
               p.proposed_amount, p.estimated_days, p.status, p.created_at,
+              p.resume_filename, p.resume_original_name, p.resume_size,
               j.title AS job_title, j.category AS job_category, j.status AS job_status,
               j.budget_min AS job_budget_min, j.budget_max AS job_budget_max,
-              j.deadline AS job_deadline, u.name AS client_name
+              j.payment_type, j.estimated_hours, j.deadline AS job_deadline, u.name AS client_name
        FROM proposals p
        JOIN jobs j ON j.id = p.job_id
        JOIN users u ON u.id = j.client_id
@@ -997,7 +1154,18 @@ app.get('/api/proposals/mine', requireAuth, requireRole('freelancer'), async (re
        ORDER BY p.created_at DESC, p.id DESC`,
       [req.user.id]
     );
-    return res.status(200).json(rows);
+    return res.status(200).json(rows.map((row) => ({
+      ...toPublicProposal(row),
+      job_title: row.job_title,
+      job_category: row.job_category,
+      job_status: row.job_status,
+      job_budget_min: row.job_budget_min,
+      job_budget_max: row.job_budget_max,
+      payment_type: row.payment_type,
+      estimated_hours: row.estimated_hours,
+      job_deadline: row.job_deadline,
+      client_name: row.client_name,
+    })));
   } catch (err) {
     console.error('Fetch own proposals error:', err);
     return res.status(500).json({ error: 'Could not load proposals' });
@@ -1012,7 +1180,8 @@ app.delete('/api/proposals/:id', requireAuth, requireRole('freelancer'), async (
     conn = await db.getConnection();
     await conn.beginTransaction();
     const [rows] = await conn.execute(
-      `SELECT p.id, p.job_id, p.freelancer_id, p.status, j.status AS job_status
+      `SELECT p.id, p.job_id, p.freelancer_id, p.status,
+              p.resume_filename, j.status AS job_status
        FROM proposals p JOIN jobs j ON j.id = p.job_id
        WHERE p.id = ? FOR UPDATE`,
       [proposalId]
@@ -1032,6 +1201,7 @@ app.delete('/api/proposals/:id', requireAuth, requireRole('freelancer'), async (
     }
     await conn.execute('DELETE FROM proposals WHERE id = ?', [proposalId]);
     await conn.commit();
+    removeResumeFile(proposal.resume_filename);
     return res.status(200).json({ message: 'Proposal withdrawn', id: proposalId, job_id: proposal.job_id });
   } catch (err) {
     if (conn) await conn.rollback();
@@ -1054,6 +1224,7 @@ app.get('/api/jobs/:id/proposals', requireAuth, requireRole('client'), async (re
     const [rows] = await db.execute(
       `SELECT p.id, p.job_id, p.freelancer_id, p.cover_letter,
               p.proposed_amount, p.estimated_days, p.status, p.created_at,
+              p.resume_filename, p.resume_original_name, p.resume_size,
               u.name AS freelancer_name, u.email AS freelancer_email,
               u.title AS freelancer_title, u.bio AS freelancer_bio,
               u.skills AS freelancer_skills, u.portfolio_url AS freelancer_portfolio_url,
@@ -1073,14 +1244,7 @@ app.get('/api/jobs/:id/proposals', requireAuth, requireRole('client'), async (re
       [jobId]
     );
     return res.status(200).json(rows.map((row) => ({
-      id: row.id,
-      job_id: row.job_id,
-      freelancer_id: row.freelancer_id,
-      cover_letter: row.cover_letter,
-      proposed_amount: row.proposed_amount,
-      estimated_days: row.estimated_days,
-      status: row.status,
-      created_at: row.created_at,
+      ...toPublicProposal(row, `/api/proposals/${row.id}/resume`),
       freelancer_name: row.freelancer_name,
       freelancer_email: row.freelancer_email,
       freelancer_title: row.freelancer_title || '',
@@ -1102,6 +1266,49 @@ app.get('/api/jobs/:id/proposals', requireAuth, requireRole('client'), async (re
   }
 });
 
+app.get('/api/proposals/:id/resume', requireAuth, async (req, res) => {
+  const proposalId = Number(req.params.id);
+  if (!Number.isInteger(proposalId) || proposalId <= 0) {
+    return res.status(400).json({ error: 'Invalid proposal ID' });
+  }
+  try {
+    const [rows] = await db.execute(
+      `SELECT p.resume_filename, p.resume_original_name, j.client_id
+       FROM proposals p JOIN jobs j ON j.id = p.job_id
+       WHERE p.id = ?`,
+      [proposalId]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Proposal not found' });
+    const proposal = rows[0];
+    if (req.user.role !== 'client' || proposal.client_id !== req.user.id) {
+      return res.status(403).json({ error: 'Only the hiring client can access this resume' });
+    }
+    if (!proposal.resume_filename) {
+      return res.status(404).json({ error: 'No resume attached to this proposal' });
+    }
+    const resolvedResumeDir = path.resolve(resumeUploadDir);
+    const safeFilename = path.basename(proposal.resume_filename);
+    const resolvedPath = path.resolve(resolvedResumeDir, safeFilename);
+    if (safeFilename !== proposal.resume_filename || !resolvedPath.startsWith(resolvedResumeDir + path.sep)) {
+      return res.status(400).json({ error: 'Invalid resume file path' });
+    }
+    if (!fs.existsSync(resolvedPath)) {
+      return res.status(404).json({ error: 'Resume file not found' });
+    }
+    res.set('Cache-Control', 'private, no-store');
+    res.set('X-Content-Type-Options', 'nosniff');
+    return res.download(resolvedPath, sanitizeOriginalFilename(proposal.resume_original_name), (err) => {
+      if (err && !res.headersSent) {
+        console.error('Download resume error:', err);
+        res.status(err.code === 'ENOENT' ? 404 : 500).json({ error: 'Could not download resume' });
+      }
+    });
+  } catch (err) {
+    console.error('Fetch proposal resume error:', err);
+    return res.status(500).json({ error: 'Could not download resume' });
+  }
+});
+
 app.patch('/api/proposals/:id', requireAuth, requireRole('client'), async (req, res) => {
   const proposalId = Number(req.params.id);
   if (!Number.isInteger(proposalId) || proposalId <= 0) return res.status(400).json({ error: 'Invalid proposal ID' });
@@ -1116,6 +1323,7 @@ app.patch('/api/proposals/:id', requireAuth, requireRole('client'), async (req, 
     const [rows] = await conn.execute(
       `SELECT p.id, p.job_id, p.freelancer_id, p.cover_letter,
               p.proposed_amount, p.estimated_days, p.status, p.created_at,
+              p.resume_filename, p.resume_original_name, p.resume_size,
               j.client_id, j.status AS job_status
        FROM proposals p JOIN jobs j ON j.id = p.job_id
        WHERE p.id = ? FOR UPDATE`,
@@ -1137,11 +1345,13 @@ app.patch('/api/proposals/:id', requireAuth, requireRole('client'), async (req, 
     await conn.execute('UPDATE proposals SET status = ? WHERE id = ?', [status, proposalId]);
     const [updatedRows] = await conn.execute(
       `SELECT id, job_id, freelancer_id, cover_letter, proposed_amount,
-              estimated_days, status, created_at FROM proposals WHERE id = ?`,
+              estimated_days, status, created_at, resume_filename,
+              resume_original_name, resume_size
+       FROM proposals WHERE id = ?`,
       [proposalId]
     );
     await conn.commit();
-    return res.status(200).json({ proposal: updatedRows[0] });
+    return res.status(200).json({ proposal: toPublicProposal(updatedRows[0]) });
   } catch (err) {
     if (conn) await conn.rollback();
     console.error('Update proposal error:', err);
@@ -1165,10 +1375,13 @@ app.post('/api/proposals/:id/accept', requireAuth, requireRole('client'), async 
     const [rows] = await conn.execute(
       `SELECT p.id AS proposal_id, p.job_id, p.freelancer_id, p.cover_letter,
               p.proposed_amount, p.estimated_days, p.status AS proposal_status,
-              p.created_at AS proposal_created_at, j.client_id, j.title AS job_title,
+              p.created_at AS proposal_created_at, p.resume_filename,
+              p.resume_original_name, p.resume_size, j.client_id, j.title AS job_title,
               j.description AS job_description, j.deadline AS job_deadline,
-              j.status AS job_status
+              j.status AS job_status, j.payment_type, j.estimated_hours,
+              c.name AS client_name
        FROM proposals p JOIN jobs j ON j.id = p.job_id
+       JOIN users c ON c.id = j.client_id
        WHERE p.id = ? FOR UPDATE`,
       [proposalId]
     );
@@ -1199,16 +1412,38 @@ app.post('/api/proposals/:id/accept', requireAuth, requireRole('client'), async 
     let milestoneId = null;
     if (body.createInitialMilestone === true) {
       const milestoneTitle = String(selected.job_title || 'Project deliverable').slice(0, 150) || 'Project deliverable';
+      const quotedAmount = Number(selected.proposed_amount);
+      let milestoneAmount = quotedAmount;
+      let milestoneDescription = 'Initial milestone created from accepted proposal';
+      if (selected.payment_type === 'Hourly') {
+        const estimatedHours = Number(selected.estimated_hours);
+        const calculatedAmount = Number((quotedAmount * estimatedHours).toFixed(2));
+        if (Number.isFinite(calculatedAmount) && calculatedAmount > 0 && calculatedAmount <= 99999999.99) {
+          milestoneAmount = calculatedAmount;
+        }
+        if (selected.estimated_hours !== null && selected.estimated_hours !== undefined) {
+          milestoneDescription += `; hourly rate ${quotedAmount.toFixed(2)} × ${estimatedHours.toFixed(2)} hours`;
+        }
+      }
       const [milestoneResult] = await conn.execute(
         `INSERT INTO milestone (project_id, title, description, amount, due_date, status)
-         VALUES (?, ?, 'Initial milestone created from accepted proposal', ?, ?, 'Pending')`,
-        [projectResult.insertId, milestoneTitle, selected.proposed_amount, selected.job_deadline || null]
+         VALUES (?, ?, ?, ?, ?, 'Pending')`,
+        [projectResult.insertId, milestoneTitle, milestoneDescription, milestoneAmount, selected.job_deadline || null]
       );
       milestoneId = milestoneResult.insertId;
     }
+    await createNotifications(conn, [{
+      userId: selected.freelancer_id,
+      type: 'hired',
+      title: 'You were hired',
+      message: `${selected.client_name} hired you for "${selected.job_title}"`,
+      linkType: 'project',
+      linkId: projectResult.insertId,
+    }]);
     const [jobRows] = await conn.execute(
       `SELECT j.id, j.client_id, u.name AS client_name, j.title, j.description,
-              j.category, j.skills, j.budget_min, j.budget_max, j.deadline,
+              j.category, j.skills, j.budget_min, j.budget_max,
+              j.payment_type, j.estimated_hours, j.deadline,
               j.status, j.created_at,
               (SELECT COUNT(*) FROM proposals p WHERE p.job_id = j.id) AS proposal_count
        FROM jobs j JOIN users u ON u.id = j.client_id WHERE j.id = ?`,
@@ -1245,7 +1480,8 @@ app.post('/api/proposals/:id/accept', requireAuth, requireRole('client'), async 
     return res.status(201).json({
       message: 'Freelancer hired',
       job: toPublicJob(jobRows[0]),
-      proposal: proposalRows[0],
+      proposal: toPublicProposal({ ...proposalRows[0], resume_filename: selected.resume_filename,
+        resume_original_name: selected.resume_original_name, resume_size: selected.resume_size }),
       project: projectRows[0],
       milestone,
     });
@@ -1255,6 +1491,102 @@ app.post('/api/proposals/:id/accept', requireAuth, requireRole('client'), async 
     return res.status(500).json({ error: 'Could not hire freelancer' });
   } finally {
     if (conn) conn.release();
+  }
+});
+
+app.get('/api/notifications', requireAuth, async (req, res) => {
+  const rawLimit = req.query.limit;
+  let limit = 30;
+  if (rawLimit !== undefined) {
+    if (typeof rawLimit !== 'string' || !/^\d+$/.test(rawLimit)) {
+      return res.status(400).json({ error: 'limit must be a positive integer' });
+    }
+    const parsedLimit = Number(rawLimit);
+    if (parsedLimit < 1 || !Number.isSafeInteger(parsedLimit)) {
+      return res.status(400).json({ error: 'limit must be a positive integer' });
+    }
+    limit = Math.min(parsedLimit, 50);
+  }
+  try {
+    const [rows] = await db.execute(
+      `SELECT id, type, title, message, link_type, link_id, is_read, created_at
+       FROM notifications WHERE user_id = ?
+       ORDER BY created_at DESC, id DESC LIMIT ?`,
+      [req.user.id, limit]
+    );
+    const [countRows] = await db.execute(
+      'SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND is_read = 0',
+      [req.user.id]
+    );
+    const notifications = rows.map((row) => ({ ...row, is_read: Number(row.is_read) === 1 }));
+    return res.status(200).json({ notifications, unread_count: Number(countRows[0].unread_count) });
+  } catch (err) {
+    console.error('Fetch notifications error:', err);
+    return res.status(500).json({ error: 'Could not load notifications' });
+  }
+});
+
+app.patch('/api/notifications/:id/read', requireAuth, async (req, res) => {
+  const notificationId = Number(req.params.id);
+  if (!Number.isInteger(notificationId) || notificationId <= 0) {
+    return res.status(400).json({ error: 'Invalid notification ID' });
+  }
+  try {
+    const [rows] = await db.execute(
+      'SELECT id, user_id, type, title, message, link_type, link_id, is_read, created_at FROM notifications WHERE id = ?',
+      [notificationId]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Notification not found' });
+    if (rows[0].user_id !== req.user.id) return res.status(403).json({ error: 'You do not have access to this notification' });
+    await db.execute('UPDATE notifications SET is_read = 1 WHERE id = ? AND user_id = ?', [notificationId, req.user.id]);
+    const [updatedRows] = await db.execute(
+      'SELECT id, type, title, message, link_type, link_id, is_read, created_at FROM notifications WHERE id = ?',
+      [notificationId]
+    );
+    const [countRows] = await db.execute(
+      'SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND is_read = 0',
+      [req.user.id]
+    );
+    const notification = { ...updatedRows[0], is_read: Number(updatedRows[0].is_read) === 1 };
+    return res.status(200).json({ notification, unread_count: Number(countRows[0].unread_count) });
+  } catch (err) {
+    console.error('Mark notification read error:', err);
+    return res.status(500).json({ error: 'Could not update notification' });
+  }
+});
+
+app.post('/api/notifications/read-all', requireAuth, async (req, res) => {
+  try {
+    await db.execute('UPDATE notifications SET is_read = 1 WHERE user_id = ?', [req.user.id]);
+    return res.status(200).json({ message: 'All notifications marked as read', unread_count: 0 });
+  } catch (err) {
+    console.error('Mark all notifications read error:', err);
+    return res.status(500).json({ error: 'Could not update notifications' });
+  }
+});
+
+app.delete('/api/notifications/:id', requireAuth, async (req, res) => {
+  const notificationId = Number(req.params.id);
+  if (!Number.isInteger(notificationId) || notificationId <= 0) {
+    return res.status(400).json({ error: 'Invalid notification ID' });
+  }
+  try {
+    const [rows] = await db.execute('SELECT id, user_id FROM notifications WHERE id = ?', [notificationId]);
+    if (rows.length === 0) return res.status(404).json({ error: 'Notification not found' });
+    if (rows[0].user_id !== req.user.id) return res.status(403).json({ error: 'You do not have access to this notification' });
+    await db.execute('DELETE FROM notifications WHERE id = ? AND user_id = ?', [notificationId, req.user.id]);
+    const [countRows] = await db.execute(
+      'SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND is_read = 0',
+      [req.user.id]
+    );
+    return res.status(200).json({
+      message: 'Notification deleted',
+      id: notificationId,
+      unread_count: Number(countRows[0].unread_count),
+    });
+  } catch (err) {
+    console.error('Delete notification error:', err);
+    return res.status(500).json({ error: 'Could not delete notification' });
   }
 });
 
@@ -1955,6 +2287,48 @@ function removeUploadedFile(file) {
   }
 }
 
+const resumeUploadDir = path.join(__dirname, 'uploads', 'resumes');
+fs.mkdirSync(resumeUploadDir, { recursive: true });
+
+const resumeTypes = new Map([
+  ['.pdf', 'application/pdf'],
+  ['.doc', 'application/msword'],
+  ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
+]);
+const resumeUpload = multer({
+  storage: multer.diskStorage({
+    destination: (req, file, cb) => cb(null, resumeUploadDir),
+    filename: (req, file, cb) => {
+      const ext = path.extname(file.originalname.replace(/\\/g, '/')).toLowerCase();
+      cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
+    },
+  }),
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname.replace(/\\/g, '/')).toLowerCase();
+    if (resumeTypes.get(ext) === file.mimetype) return cb(null, true);
+    return cb(new Error('Resume must be a PDF, DOC, or DOCX file'));
+  },
+  limits: { fileSize: 5 * 1024 * 1024 },
+});
+
+function removeResumeFile(filename) {
+  if (typeof filename !== 'string' || !filename || path.basename(filename) !== filename) return;
+  const resolvedResumeDir = path.resolve(resumeUploadDir);
+  const resolvedPath = path.resolve(resolvedResumeDir, filename);
+  if (!resolvedPath.startsWith(resolvedResumeDir + path.sep)) return;
+  try {
+    fs.unlinkSync(resolvedPath);
+  } catch {
+    // A missing file is already clean; other unlink failures must not break the API response.
+  }
+}
+
+function sanitizeOriginalFilename(filename) {
+  const portableName = String(filename || '').replace(/\\/g, '/');
+  const safeName = path.basename(portableName).replace(/[\x00-\x1f\x7f]/g, '').slice(0, 255);
+  return safeName || 'resume';
+}
+
 const avatarUploadDir = path.join(__dirname, 'uploads', 'avatars');
 fs.mkdirSync(avatarUploadDir, { recursive: true });
 
@@ -2133,6 +2507,7 @@ app.delete('/api/me', requireAuth, async (req, res) => {
   let conn;
   let avatarFilename = null;
   const submissionFilenames = [];
+  const resumeFilenames = [];
   try {
     const [passwordRows] = await db.execute(
       'SELECT password_hash FROM users WHERE id = ?',
@@ -2182,6 +2557,13 @@ app.delete('/api/me', requireAuth, async (req, res) => {
         [req.user.id]
       );
       submissionFilenames.push(...submissionRows.map((row) => row.saved_filename));
+      const [resumeRows] = await conn.execute(
+        `SELECT pr.resume_filename
+         FROM proposals pr JOIN jobs j ON j.id = pr.job_id
+         WHERE j.client_id = ? AND pr.resume_filename IS NOT NULL`,
+        [req.user.id]
+      );
+      resumeFilenames.push(...resumeRows.map((row) => row.resume_filename));
       await conn.execute(
         `DELETE r FROM review r
          JOIN milestone m ON m.id = r.milestone_id
@@ -2228,6 +2610,11 @@ app.delete('/api/me', requireAuth, async (req, res) => {
         [req.user.id]
       );
       submissionFilenames.push(...submissionRows.map((row) => row.saved_filename));
+      const [resumeRows] = await conn.execute(
+        'SELECT resume_filename FROM proposals WHERE freelancer_id = ? AND resume_filename IS NOT NULL',
+        [req.user.id]
+      );
+      resumeFilenames.push(...resumeRows.map((row) => row.resume_filename));
     }
 
     await conn.execute('DELETE FROM users WHERE id = ?', [req.user.id]);
@@ -2237,6 +2624,7 @@ app.delete('/api/me', requireAuth, async (req, res) => {
         removeUploadedFile({ path: path.join(uploadDir, savedFilename) });
       }
     });
+    resumeFilenames.forEach(removeResumeFile);
     removeAvatarFile(avatarFilename);
     return res.status(200).json({ message: 'Account deleted' });
   } catch (err) {
@@ -2285,9 +2673,11 @@ app.post('/api/milestones/:id/submissions', requireAuth, requireRole('freelancer
       await conn.beginTransaction();
 
       const [milestoneRows] = await conn.execute(
-        `SELECT m.id, m.project_id, m.status, p.freelancer_id
+        `SELECT m.id, m.project_id, m.title, m.status,
+                p.freelancer_id, p.client_id, u.name AS freelancer_name
          FROM milestone m
          JOIN project p ON p.id = m.project_id
+         JOIN users u ON u.id = p.freelancer_id
          WHERE m.id = ?
          FOR UPDATE`,
         [milestoneId]
@@ -2335,6 +2725,15 @@ app.post('/api/milestones/:id/submissions', requireAuth, requireRole('freelancer
         "UPDATE milestone SET status = 'Submitted' WHERE id = ?",
         [milestoneId]
       );
+
+      await createNotifications(conn, [{
+        userId: milestone.client_id,
+        type: 'milestone_submitted',
+        title: 'Milestone submitted',
+        message: `${milestone.freelancer_name} submitted work for "${milestone.title}"`,
+        linkType: 'project',
+        linkId: milestone.project_id,
+      }]);
 
       await conn.commit();
 

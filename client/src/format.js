@@ -181,7 +181,42 @@ export function getNextMilestoneDueDate(milestones) {
   return dates.length > 0 ? dates[0] : null
 }
 
-export function formatBudgetRange(min, max) {
+export function formatBudgetRange(min, max, paymentType = 'One-time') {
+  const isHourly = paymentType === 'Hourly'
+  const suffix = isHourly ? '/hr' : ''
+  const hasMin = min !== null && min !== undefined && min !== ''
+  const hasMax = max !== null && max !== undefined && max !== ''
+  const minVal = hasMin ? Number(min) : NaN
+  const maxVal = hasMax ? Number(max) : NaN
+  const validMin = Number.isFinite(minVal) && minVal > 0
+  const validMax = Number.isFinite(maxVal) && maxVal > 0
+  const fmt = isHourly ? formatCurrency : formatCompactCurrency
+
+  if (validMin && validMax) {
+    if (minVal === maxVal) return `${fmt(minVal)}${suffix}`
+    return `${fmt(minVal)}–${fmt(maxVal)}${suffix}`
+  }
+  if (validMin) return `From ${fmt(minVal)}${suffix}`
+  if (validMax) return `Up to ${fmt(maxVal)}${suffix}`
+  return isHourly ? 'Hourly rate negotiable' : 'Budget negotiable'
+}
+
+export function formatPaymentEstimate(
+  min,
+  max,
+  paymentType = 'One-time',
+  estimatedHours = null
+) {
+  if (paymentType !== 'Hourly') {
+    return 'One-time fixed engagement · Simulated escrow'
+  }
+  const hrs = Number(estimatedHours)
+  if (!Number.isFinite(hrs) || hrs <= 0) {
+    return 'Hourly engagement · Simulated escrow'
+  }
+  const hoursLabel = `${Number.isInteger(hrs) ? hrs : Number(hrs.toFixed(2))} ${
+    hrs === 1 ? 'hr' : 'hrs'
+  }`
   const hasMin = min !== null && min !== undefined && min !== ''
   const hasMax = max !== null && max !== undefined && max !== ''
   const minVal = hasMin ? Number(min) : NaN
@@ -190,12 +225,35 @@ export function formatBudgetRange(min, max) {
   const validMax = Number.isFinite(maxVal) && maxVal > 0
 
   if (validMin && validMax) {
-    if (minVal === maxVal) return formatCompactCurrency(minVal)
-    return `${formatCompactCurrency(minVal)} – ${formatCompactCurrency(maxVal)}`
+    if (minVal === maxVal) {
+      return `Est. ${formatCurrency(minVal * hrs)} for ${hoursLabel}`
+    }
+    return `Est. ${formatCompactCurrency(minVal * hrs)}–${formatCompactCurrency(
+      maxVal * hrs
+    )} for ${hoursLabel}`
   }
-  if (validMin) return `From ${formatCompactCurrency(minVal)}`
-  if (validMax) return `Up to ${formatCompactCurrency(maxVal)}`
-  return 'Budget negotiable'
+  if (validMin) {
+    return `Est. from ${formatCurrency(minVal * hrs)} for ${hoursLabel}`
+  }
+  if (validMax) {
+    return `Est. up to ${formatCurrency(maxVal * hrs)} for ${hoursLabel}`
+  }
+  return `Estimated ${hoursLabel} · Simulated escrow`
+}
+
+export function formatRelativeTime(isoString) {
+  if (!isoString) return ''
+  const date = new Date(isoString)
+  if (Number.isNaN(date.getTime())) return ''
+  const diffSeconds = Math.floor((Date.now() - date.getTime()) / 1000)
+  if (diffSeconds < 60) return 'Just now'
+  const diffMinutes = Math.floor(diffSeconds / 60)
+  if (diffMinutes < 60) return `${diffMinutes}m ago`
+  const diffHours = Math.floor(diffMinutes / 60)
+  if (diffHours < 24) return `${diffHours}h ago`
+  const diffDays = Math.floor(diffHours / 24)
+  if (diffDays < 7) return `${diffDays}d ago`
+  return shortMonthDayFormatter.format(date)
 }
 
 export function formatHourlyRate(rate) {

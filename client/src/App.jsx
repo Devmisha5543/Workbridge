@@ -14,6 +14,8 @@ import { BrandMark } from './components/BrandMark.jsx'
 import { FindWorkView } from './components/FindWorkView.jsx'
 import {
   IconBriefcase,
+  IconChevronLeft,
+  IconChevronRight,
   IconClock,
   IconFlag,
   IconFolder,
@@ -22,7 +24,6 @@ import {
   IconLogOut,
   IconMenu,
   IconMoon,
-  IconPanelLeft,
   IconPanelRight,
   IconPlus,
   IconRefresh,
@@ -35,6 +36,7 @@ import {
 import { JobsView } from './components/JobsView.jsx'
 import { LandingPage } from './components/LandingPage.jsx'
 import { MilestonesFeedView } from './components/MilestonesFeedView.jsx'
+import { NotificationsMenu } from './components/NotificationsMenu.jsx'
 import { OverviewRail } from './components/OverviewRail.jsx'
 import { ProjectDetailView } from './components/ProjectDetailView.jsx'
 import { ProjectsView } from './components/ProjectsView.jsx'
@@ -115,8 +117,7 @@ function AuthenticatedWorkspace({
 }) {
   const isClient = user.role === 'client'
   const toolbarNewProjectRef = useRef(null)
-  const toolbarSidebarExpandRef = useRef(null)
-  const sidebarCollapseBtnRef = useRef(null)
+  const sidebarSeamToggleRef = useRef(null)
   const toolbarOverviewBtnRef = useRef(null)
   const mobileMenuBtnRef = useRef(null)
   const sidebarCloseBtnRef = useRef(null)
@@ -124,6 +125,8 @@ function AuthenticatedWorkspace({
   const [activeNav, setActiveNav] = useState('projects')
   const [selectedProject, setSelectedProject] = useState(null)
   const [hiredNotice, setHiredNotice] = useState('')
+  const [pendingJobId, setPendingJobId] = useState(null)
+  const [notifRefreshTick, setNotifRefreshTick] = useState(0)
   const [viewMode, setViewMode] = useState('grid')
   const [searchQuery, setSearchQuery] = useState('')
   const [showCreateProject, setShowCreateProject] = useState(false)
@@ -166,11 +169,7 @@ function AuthenticatedWorkspace({
       const next = !prev
       writeStoredBool(SIDEBAR_COLLAPSED_KEY, next)
       requestAnimationFrame(() => {
-        if (next) {
-          toolbarSidebarExpandRef.current?.focus()
-        } else {
-          sidebarCollapseBtnRef.current?.focus()
-        }
+        sidebarSeamToggleRef.current?.focus()
       })
       return next
     })
@@ -194,9 +193,48 @@ function AuthenticatedWorkspace({
     setActiveNav(nextNav)
     setSelectedProject(null)
     setHiredNotice('')
+    setPendingJobId(null)
     setMobileMenuOpen(false)
     if (nextNav !== 'projects') {
       setShowCreateProject(false)
+    }
+  }
+
+  function handleBumpNotifications() {
+    setNotifRefreshTick((v) => v + 1)
+  }
+
+  function handleNavigateNotification(notification) {
+    if (!notification) return
+    setMobileMenuOpen(false)
+    setShowCreateProject(false)
+
+    if (notification.type === 'job_posted' && !isClient) {
+      setSelectedProject(null)
+      setHiredNotice('')
+      setActiveNav('find-work')
+      setPendingJobId(notification.link_id || null)
+      return
+    }
+
+    if (notification.type === 'proposal_received' && isClient) {
+      setSelectedProject(null)
+      setHiredNotice('')
+      setActiveNav('jobs')
+      setPendingJobId(notification.link_id || null)
+      return
+    }
+
+    if (
+      (notification.type === 'hired' ||
+        notification.type === 'milestone_submitted') &&
+      notification.link_id
+    ) {
+      setPendingJobId(null)
+      setHiredNotice('')
+      setActiveNav('projects')
+      const found = workspace.projects.find((p) => p.id === notification.link_id)
+      setSelectedProject(found || { id: notification.link_id })
     }
   }
 
@@ -218,7 +256,9 @@ function AuthenticatedWorkspace({
 
   function handleHired({ project, freelancerName, milestone }) {
     workspace.refreshWorkspace({ silent: true })
+    handleBumpNotifications()
     setSearchQuery('')
+    setPendingJobId(null)
     setActiveNav('projects')
     setShowCreateProject(false)
     setMobileMenuOpen(false)
@@ -266,13 +306,12 @@ function AuthenticatedWorkspace({
     workspace.refreshWorkspace({ silent: true })
   }
 
-  const navItems = isClient
+  const mainNavItems = isClient
     ? [
         { id: 'projects', label: 'Projects', Icon: IconFolder },
         { id: 'jobs', label: 'Jobs', Icon: IconBriefcase },
         { id: 'milestones', label: 'Milestones', Icon: IconFlag },
         { id: 'time', label: 'Time Logs', Icon: IconClock },
-        { id: 'settings', label: 'Settings', Icon: IconSettings },
       ]
     : [
         { id: 'projects', label: 'Projects', Icon: IconFolder },
@@ -280,8 +319,12 @@ function AuthenticatedWorkspace({
         { id: 'applications', label: 'Applications', Icon: IconSend },
         { id: 'milestones', label: 'Milestones', Icon: IconFlag },
         { id: 'time', label: 'Time Logs', Icon: IconClock },
-        { id: 'settings', label: 'Settings', Icon: IconSettings },
       ]
+
+  const allNavItems = [
+    ...mainNavItems,
+    { id: 'settings', label: 'Settings', Icon: IconSettings },
+  ]
 
   const showRail =
     !selectedProject &&
@@ -332,24 +375,12 @@ function AuthenticatedWorkspace({
             className="header-brand-btn"
             onClick={() => handleNavigate('projects')}
             aria-label="Workbridge — go to Projects"
+            title="Workbridge"
           >
-            <BrandMark size={22} />
+            <BrandMark size={24} />
             <span className="brand-wordmark" translate="no">
               Workbridge
             </span>
-          </button>
-
-          <button
-            ref={sidebarCollapseBtnRef}
-            type="button"
-            className="sidebar-collapse-btn"
-            onClick={handleToggleSidebar}
-            aria-expanded={!sidebarCollapsed}
-            aria-controls="workspace-sidebar"
-            aria-label="Collapse sidebar"
-            title="Collapse sidebar"
-          >
-            <IconPanelLeft size={15} />
           </button>
 
           <button
@@ -363,8 +394,25 @@ function AuthenticatedWorkspace({
           </button>
         </div>
 
+        <button
+          ref={sidebarSeamToggleRef}
+          type="button"
+          className="sidebar-seam-toggle"
+          onClick={handleToggleSidebar}
+          aria-expanded={!sidebarCollapsed}
+          aria-controls="workspace-sidebar"
+          aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+        >
+          {sidebarCollapsed ? (
+            <IconChevronRight size={14} />
+          ) : (
+            <IconChevronLeft size={14} />
+          )}
+        </button>
+
         <nav className="sidebar-nav" aria-label="Workspace">
-          {navItems.map((navItem) => {
+          {(sidebarCollapsed ? mainNavItems : allNavItems).map((navItem) => {
             const isActive = activeNav === navItem.id && !selectedProject
             const NavIcon = navItem.Icon
             return (
@@ -373,6 +421,8 @@ function AuthenticatedWorkspace({
                 type="button"
                 className={`sidebar-nav-item${isActive ? ' is-active' : ''}`}
                 aria-current={isActive ? 'page' : undefined}
+                aria-label={navItem.label}
+                data-tooltip={navItem.label}
                 onClick={() => handleNavigate(navItem.id)}
               >
                 {isActive ? (
@@ -383,7 +433,7 @@ function AuthenticatedWorkspace({
                     aria-hidden="true"
                   />
                 ) : null}
-                <NavIcon size={16} className="sidebar-nav-icon" />
+                <NavIcon size={17} className="sidebar-nav-icon" />
                 <span className="sidebar-nav-text">{navItem.label}</span>
               </button>
             )
@@ -391,7 +441,39 @@ function AuthenticatedWorkspace({
         </nav>
 
         <div className="sidebar-footer">
-          <div className="sidebar-profile">
+          {sidebarCollapsed ? (
+            <button
+              type="button"
+              className={`sidebar-nav-item${
+                activeNav === 'settings' && !selectedProject ? ' is-active' : ''
+              }`}
+              aria-current={
+                activeNav === 'settings' && !selectedProject ? 'page' : undefined
+              }
+              aria-label="Settings"
+              data-tooltip="Settings"
+              onClick={() => handleNavigate('settings')}
+            >
+              {activeNav === 'settings' && !selectedProject ? (
+                <motion.span
+                  layoutId="sidebar-active-pill"
+                  className="sidebar-active-pill"
+                  transition={SPRING_NAV}
+                  aria-hidden="true"
+                />
+              ) : null}
+              <IconSettings size={17} className="sidebar-nav-icon" />
+              <span className="sidebar-nav-text">Settings</span>
+            </button>
+          ) : null}
+
+          <button
+            type="button"
+            className="sidebar-profile-btn"
+            onClick={() => handleNavigate('settings')}
+            aria-label={`${user.name} — open Settings`}
+            data-tooltip={user.name}
+          >
             <UserAvatar
               userId={user.id}
               name={user.name}
@@ -406,15 +488,17 @@ function AuthenticatedWorkspace({
                 {formatRoleLabel(user.role)}
               </span>
             </div>
-          </div>
+          </button>
 
           <button
             type="button"
             className="sidebar-logout-btn"
             onClick={onLogout}
+            aria-label="Log out"
+            data-tooltip="Log out"
           >
             <IconLogOut size={15} />
-            <span>Log out</span>
+            <span className="sidebar-logout-label">Log out</span>
           </button>
         </div>
       </aside>
@@ -425,28 +509,13 @@ function AuthenticatedWorkspace({
             <button
               ref={mobileMenuBtnRef}
               type="button"
-              className="topbar-menu-btn"
+              className="topbar-menu-btn topbar-icon-btn"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Open navigation menu"
               aria-expanded={mobileMenuOpen}
             >
               <IconMenu size={19} />
             </button>
-
-            {sidebarCollapsed ? (
-              <button
-                ref={toolbarSidebarExpandRef}
-                type="button"
-                className="btn-icon-utility topbar-sidebar-toggle"
-                onClick={handleToggleSidebar}
-                aria-expanded={false}
-                aria-controls="workspace-sidebar"
-                aria-label="Expand sidebar"
-                title="Expand sidebar"
-              >
-                <IconPanelLeft size={15} />
-              </button>
-            ) : null}
 
             {showSearch ? (
               <div className="topbar-search-wrap">
@@ -520,25 +589,41 @@ function AuthenticatedWorkspace({
 
             <button
               type="button"
-              className="btn-icon-utility"
+              role="switch"
+              aria-checked={theme === 'dark'}
+              aria-label="Dark mode"
+              title={theme === 'dark' ? 'Switch to light mode' : 'Switch to dark mode'}
+              className={`theme-switch${theme === 'dark' ? ' is-dark' : ''}`}
               onClick={onToggleTheme}
-              aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
-              title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
             >
-              {theme === 'dark' ? <IconSun size={15} /> : <IconMoon size={15} />}
+              <span className="theme-switch-icon is-sun" aria-hidden="true">
+                <IconSun size={11} />
+              </span>
+              <span className="theme-switch-icon is-moon" aria-hidden="true">
+                <IconMoon size={11} />
+              </span>
+              <span className="theme-switch-thumb" aria-hidden="true" />
             </button>
+
+            <NotificationsMenu
+              refreshTrigger={notifRefreshTick}
+              onNavigateNotification={handleNavigateNotification}
+            />
 
             {activeNav !== 'settings' ? (
               <button
                 type="button"
-                className="btn-icon-utility"
-                onClick={() => workspace.refreshWorkspace({ silent: true })}
+                className="topbar-icon-btn"
+                onClick={() => {
+                  workspace.refreshWorkspace({ silent: true })
+                  handleBumpNotifications()
+                }}
                 disabled={workspace.loading || workspace.refreshing}
                 aria-label="Refresh workspace data"
                 title="Refresh workspace"
               >
                 <IconRefresh
-                  size={15}
+                  size={16}
                   className={workspace.refreshing ? 'spin-icon' : ''}
                 />
               </button>
@@ -548,14 +633,14 @@ function AuthenticatedWorkspace({
               <button
                 ref={toolbarOverviewBtnRef}
                 type="button"
-                className="btn-icon-utility topbar-overview-expand"
+                className="topbar-icon-btn topbar-overview-expand"
                 onClick={() => handleToggleOverview()}
                 aria-expanded={false}
                 aria-controls="workspace-overview"
                 aria-label="Expand overview"
                 title="Expand overview"
               >
-                <IconPanelRight size={15} />
+                <IconPanelRight size={16} />
               </button>
             ) : null}
 
@@ -591,18 +676,29 @@ function AuthenticatedWorkspace({
                   setSelectedProject(null)
                   setHiredNotice('')
                 }}
-                onProjectUpdated={workspace.refreshProject}
+                onProjectUpdated={(projectId) => {
+                  workspace.refreshProject(projectId)
+                  handleBumpNotifications()
+                }}
                 onProjectDeleted={handleProjectDeleted}
               />
             ) : activeNav === 'jobs' && isClient ? (
               <JobsView
+                key={pendingJobId ? `jobs-notif-${pendingJobId}` : 'jobs-list'}
                 searchQuery={searchQuery}
                 onClearSearch={() => setSearchQuery('')}
+                initialJobId={pendingJobId}
+                onConsumedInitialJob={() => setPendingJobId(null)}
                 onHired={handleHired}
+                onDataChanged={handleBumpNotifications}
               />
             ) : activeNav === 'find-work' && !isClient ? (
               <FindWorkView
+                key={pendingJobId ? `find-notif-${pendingJobId}` : 'find-list'}
+                initialJobId={pendingJobId}
+                onConsumedInitialJob={() => setPendingJobId(null)}
                 onOpenApplications={() => handleNavigate('applications')}
+                onDataChanged={handleBumpNotifications}
               />
             ) : activeNav === 'applications' && !isClient ? (
               <ApplicationsView

@@ -228,6 +228,9 @@ const db = mysql.createPool({ //how the server connects with the db
   waitForConnections: true,
   connectionLimit: 10,
   dateStrings: ['DATE'],
+  ...(process.env.DB_SSL === 'true'
+    ? { ssl: { minVersion: 'TLSv1.2', rejectUnauthorized: true } }
+    : {}),
 });
 
 const authAttempts = new Map();
@@ -2241,7 +2244,9 @@ if (milestone.client_id !== req.user.id) {
   }
 });
 
-const uploadDir = path.join(__dirname, 'uploads');
+const uploadDir = process.env.UPLOAD_DIR
+  ? path.resolve(process.env.UPLOAD_DIR)
+  : path.join(__dirname, 'uploads');
 fs.mkdirSync(uploadDir, { recursive: true });
 
 const allowedExtensions = new Set([
@@ -2288,7 +2293,7 @@ function removeUploadedFile(file) {
   }
 }
 
-const resumeUploadDir = path.join(__dirname, 'uploads', 'resumes');
+const resumeUploadDir = path.join(uploadDir, 'resumes');
 fs.mkdirSync(resumeUploadDir, { recursive: true });
 
 const resumeTypes = new Map([
@@ -2330,7 +2335,7 @@ function sanitizeOriginalFilename(filename) {
   return safeName || 'resume';
 }
 
-const avatarUploadDir = path.join(__dirname, 'uploads', 'avatars');
+const avatarUploadDir = path.join(uploadDir, 'avatars');
 fs.mkdirSync(avatarUploadDir, { recursive: true });
 
 const avatarExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);

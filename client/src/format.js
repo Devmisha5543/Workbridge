@@ -4,6 +4,14 @@ const dateFormatter = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
 })
 
+const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: 'numeric',
+  minute: '2-digit',
+})
+
 const currencyFormatter = new Intl.NumberFormat('en-US', {
   style: 'currency',
   currency: 'USD',
@@ -21,6 +29,13 @@ export function formatShortDate(value) {
   const date = new Date(value)
   if (Number.isNaN(date.getTime())) return '—'
   return dateFormatter.format(date)
+}
+
+export function formatDateTime(value) {
+  if (!value) return '—'
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return dateTimeFormatter.format(date)
 }
 
 export function formatDateOnly(value) {
@@ -44,6 +59,14 @@ export function formatDateOnly(value) {
   return formatShortDate(raw)
 }
 
+export function getTodayDateInput() {
+  const now = new Date()
+  const year = String(now.getFullYear())
+  const month = String(now.getMonth() + 1).padStart(2, '0')
+  const day = String(now.getDate()).padStart(2, '0')
+  return `${year}-${month}-${day}`
+}
+
 export function formatCurrency(value) {
   const numeric = Number(value)
   if (!Number.isFinite(numeric)) return '$0.00'
@@ -57,6 +80,14 @@ export function formatHours(value) {
   return numeric === 1 ? `${formatted} hr` : `${formatted} hrs`
 }
 
+export function formatFileSize(bytes) {
+  const numeric = Number(bytes)
+  if (!Number.isFinite(numeric) || numeric < 0) return '—'
+  if (numeric < 1024) return `${Math.round(numeric)} B`
+  if (numeric < 1024 * 1024) return `${(numeric / 1024).toFixed(1)} KB`
+  return `${(numeric / (1024 * 1024)).toFixed(1)} MB`
+}
+
 export function getProjectStatusTone(status) {
   if (status === 'Completed') return 'success'
   if (status === 'Cancelled') return 'muted'
@@ -68,6 +99,12 @@ export function getMilestoneStatusTone(status) {
   if (status === 'Revision Requested') return 'warning'
   if (status === 'Submitted') return 'purple'
   if (status === 'Funded') return 'info'
+  return 'muted'
+}
+
+export function getReviewDecisionTone(decision) {
+  if (decision === 'Approved') return 'success'
+  if (decision === 'Revision Requested') return 'warning'
   return 'muted'
 }
 

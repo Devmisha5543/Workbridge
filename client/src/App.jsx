@@ -180,6 +180,7 @@ export default function App() {
         <main id="main-content" className="workspace-main">
           {selectedProject ? (
             <ProjectDetailView
+              key={selectedProject.id}
               projectId={selectedProject.id}
               initialProject={selectedProject}
               user={user}

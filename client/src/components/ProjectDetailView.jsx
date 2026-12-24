@@ -8,10 +8,14 @@ import {
   getEscrowStatusMeta,
   getMilestoneStatusTone,
   getProjectStatusTone,
+  getTodayDateInput,
 } from '../format.js'
+import { MilestoneDrawer } from './MilestoneDrawer.jsx'
 
 const MAX_TITLE_LENGTH = 150
 const MAX_AMOUNT = 99999999.99
+const MAX_HOURS = 999.99
+const MAX_TIME_DESC_LENGTH = 255
 
 function formatCount(count, singular, plural) {
   return count === 1 ? `1 ${singular}` : `${count} ${plural}`
@@ -49,6 +53,38 @@ function validateMilestoneForm({ title, amount, dueDate }) {
   return errors
 }
 
+function validateTimeEntryForm({ workDate, hours, description }) {
+  const errors = {}
+  const trimmedDate = String(workDate).trim()
+
+  if (!trimmedDate || !/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+    errors.workDate = 'Select a valid work date.'
+  }
+
+  const trimmedHours = String(hours).trim()
+  if (!trimmedHours) {
+    errors.hours = 'Enter hours worked.'
+  } else {
+    const parsedHours = Number(trimmedHours)
+    if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
+      errors.hours = 'Enter hours greater than 0.'
+    } else if (Number(parsedHours.toFixed(2)) <= 0) {
+      errors.hours = 'Enter at least 0.01 hours.'
+    } else if (parsedHours > MAX_HOURS) {
+      errors.hours = 'Hours must be 999.99 or less.'
+    }
+  }
+
+  const cleanDescription = description.trim()
+  if (!cleanDescription) {
+    errors.description = 'Describe the work completed.'
+  } else if (cleanDescription.length > MAX_TIME_DESC_LENGTH) {
+    errors.description = `Keep the description to ${MAX_TIME_DESC_LENGTH} characters or fewer.`
+  }
+
+  return errors
+}
+
 function getNextActionCue(milestone, isClient) {
   const status = milestone.status
 
@@ -60,17 +96,17 @@ function getNextActionCue(milestone, isClient) {
   if (status === 'Funded') {
     return isClient
       ? 'Simulated escrow funded — waiting for deliverable.'
-      : 'Simulated escrow funded — deliverable submission opens next.'
+      : 'Simulated escrow funded — upload a deliverable below.'
   }
   if (status === 'Submitted') {
     return isClient
-      ? 'Deliverable submitted — review and approval open next.'
+      ? 'Deliverable submitted — review below.'
       : 'Deliverable submitted — waiting for client review.'
   }
   if (status === 'Revision Requested') {
     return isClient
       ? 'Revision requested — waiting for an updated deliverable.'
-      : 'Revision requested — resubmission opens next.'
+      : 'Revision requested — upload an updated deliverable below.'
   }
   if (status === 'Approved') {
     return milestone.escrow_status === 'Released'
@@ -378,6 +414,268 @@ function CreateMilestonePanel({ projectId, onClose, onCreated }) {
   )
 }
 
+function LogTimePanel({ projectId, onClose, onCreated }) {
+  const idPrefix = useId()
+  const workDateRef = useRef(null)
+  const hoursRef = useRef(null)
+  const descriptionRef = useRef(null)
+
+  const [workDate, setWorkDate] = useState(() => getTodayDateInput())
+  const [hours, setHours] = useState('')
+  const [description, setDescription] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
+  const [submitError, setSubmitError] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+
+  const headingId = `${idPrefix}-heading`
+  const workDateId = `${idPrefix}-work-date`
+  const workDateErrorId = `${idPrefix}-work-date-error`
+  const hoursId = `${idPrefix}-hours`
+  const hoursErrorId = `${idPrefix}-hours-error`
+  const descriptionId = `${idPrefix}-description`
+  const descriptionErrorId = `${idPrefix}-description-error`
+
+  useEffect(() => {
+    hoursRef.current?.focus()
+  }, [])
+
+  useEffect(() => {
+    function handleKeyDown(event) {
+      if (event.key === 'Escape' && !submitting) {
+        event.preventDefault()
+        onClose()
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [onClose, submitting])
+
+  function clearFieldError(field) {
+    if (!fieldErrors[field]) return
+    setFieldErrors((prev) => {
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
+  }
+
+  function handleBlur(field) {
+    if (submitting) return
+    const errors = validateTimeEntryForm({ workDate, hours, description })
+    setFieldErrors((prev) => {
+      const next = { ...prev }
+      if (errors[field]) {
+        next[field] = errors[field]
+      } else {
+        delete next[field]
+      }
+      return next
+    })
+  }
+
+  async function handleSubmit(event) {
+    event.preventDefault()
+    if (submitting) return
+
+    setSubmitError('')
+    const errors = validateTimeEntryForm({ workDate, hours, description })
+
+    if (Object.keys(errors).length > 0) {
+      setFieldErrors(errors)
+      if (errors.workDate) {
+        workDateRef.current?.focus()
+      } else if (errors.hours) {
+        hoursRef.current?.focus()
+      } else if (errors.description) {
+        descriptionRef.current?.focus()
+      }
+      return
+    }
+
+    setFieldErrors({})
+    setSubmitting(true)
+
+    const cleanWorkDate = workDate.trim()
+    const cleanHours = Number(Number(hours).toFixed(2))
+    const cleanDescription = description.trim()
+
+    try {
+      await apiRequest(`/api/projects/${projectId}/time-entries`, {
+        method: 'POST',
+        body: JSON.stringify({
+          workDate: cleanWorkDate,
+          hours: cleanHours,
+          description: cleanDescription,
+        }),
+      })
+      onCreated(cleanHours)
+    } catch (err) {
+      setSubmitError(
+        err?.status
+          ? err.message
+          : 'Could not log time entry. Confirm the backend is running and try again.'
+      )
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  return (
+    <section className="create-panel" aria-labelledby={headingId}>
+      <div className="create-panel-header">
+        <div>
+          <h3 id={headingId} className="create-panel-title">
+            Log time
+          </h3>
+          <p className="create-panel-subtitle">
+            Record hours worked against this project.
+          </p>
+        </div>
+        <button
+          type="button"
+          className="btn-utility"
+          onClick={onClose}
+          disabled={submitting}
+        >
+          Cancel
+        </button>
+      </div>
+
+      {submitError ? (
+        <div className="alert alert-error" role="alert">
+          <span className="alert-text">{submitError}</span>
+        </div>
+      ) : null}
+
+      <form className="create-form" onSubmit={handleSubmit} noValidate>
+        <div className="time-form-grid">
+          <div className="field-group">
+            <label className="field-label" htmlFor={workDateId}>
+              Work date
+            </label>
+            <input
+              ref={workDateRef}
+              id={workDateId}
+              name="workDate"
+              type="date"
+              autoComplete="off"
+              className={`text-input tabular-nums${
+                fieldErrors.workDate ? ' is-invalid' : ''
+              }`}
+              value={workDate}
+              onChange={(e) => {
+                setWorkDate(e.target.value)
+                clearFieldError('workDate')
+              }}
+              onBlur={() => handleBlur('workDate')}
+              aria-invalid={fieldErrors.workDate ? 'true' : undefined}
+              aria-describedby={
+                fieldErrors.workDate ? workDateErrorId : undefined
+              }
+            />
+            {fieldErrors.workDate ? (
+              <p id={workDateErrorId} className="field-error" role="alert">
+                {fieldErrors.workDate}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="field-group">
+            <label className="field-label" htmlFor={hoursId}>
+              Hours
+            </label>
+            <input
+              ref={hoursRef}
+              id={hoursId}
+              name="hours"
+              type="number"
+              inputMode="decimal"
+              step="0.25"
+              min="0.01"
+              max={MAX_HOURS}
+              autoComplete="off"
+              placeholder="2.50"
+              className={`text-input tabular-nums${
+                fieldErrors.hours ? ' is-invalid' : ''
+              }`}
+              value={hours}
+              onChange={(e) => {
+                setHours(e.target.value)
+                clearFieldError('hours')
+              }}
+              onBlur={() => handleBlur('hours')}
+              aria-invalid={fieldErrors.hours ? 'true' : undefined}
+              aria-describedby={fieldErrors.hours ? hoursErrorId : undefined}
+            />
+            {fieldErrors.hours ? (
+              <p id={hoursErrorId} className="field-error" role="alert">
+                {fieldErrors.hours}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="field-group field-span-desc">
+            <label className="field-label" htmlFor={descriptionId}>
+              Description
+            </label>
+            <input
+              ref={descriptionRef}
+              id={descriptionId}
+              name="description"
+              type="text"
+              autoComplete="off"
+              placeholder="Drafted wireframes and responsive grid"
+              className={`text-input${
+                fieldErrors.description ? ' is-invalid' : ''
+              }`}
+              value={description}
+              onChange={(e) => {
+                setDescription(e.target.value)
+                clearFieldError('description')
+              }}
+              onBlur={() => handleBlur('description')}
+              aria-invalid={fieldErrors.description ? 'true' : undefined}
+              aria-describedby={
+                fieldErrors.description ? descriptionErrorId : undefined
+              }
+            />
+            {fieldErrors.description ? (
+              <p id={descriptionErrorId} className="field-error" role="alert">
+                {fieldErrors.description}
+              </p>
+            ) : null}
+          </div>
+        </div>
+
+        <div className="create-form-actions">
+          <button
+            type="button"
+            className="btn-utility"
+            onClick={onClose}
+            disabled={submitting}
+          >
+            Cancel
+          </button>
+          <button
+            type="submit"
+            className="btn-primary btn-compact"
+            disabled={submitting}
+          >
+            {submitting ? (
+              <>
+                <span className="spinner" aria-hidden="true" />
+                <span>Saving entry…</span>
+              </>
+            ) : (
+              'Save time entry'
+            )}
+          </button>
+        </div>
+      </form>
+    </section>
+  )
+}
+
 export function ProjectDetailView({
   projectId,
   initialProject,
@@ -385,18 +683,23 @@ export function ProjectDetailView({
   onBack,
 }) {
   const isClient = user.role === 'client'
+  const isFreelancer = user.role === 'freelancer'
   const newMilestoneBtnRef = useRef(null)
+  const logTimeBtnRef = useRef(null)
   const confirmCancelBtnRef = useRef(null)
   const fundTriggerRefs = useRef({})
   const activeProjectIdRef = useRef(projectId)
 
   const [project, setProject] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [refreshing, setRefreshing] = useState(false)
   const [error, setError] = useState('')
   const [fetchVersion, setFetchVersion] = useState(0)
 
   const [showCreateMilestone, setShowCreateMilestone] = useState(false)
+  const [showLogTime, setShowLogTime] = useState(false)
   const [notice, setNotice] = useState('')
+  const [timeNotice, setTimeNotice] = useState('')
 
   const [confirmingMilestoneId, setConfirmingMilestoneId] = useState(null)
   const [fundingMilestoneId, setFundingMilestoneId] = useState(null)
@@ -426,6 +729,7 @@ export function ProjectDetailView({
       .finally(() => {
         if (!cancelled) {
           setLoading(false)
+          setRefreshing(false)
         }
       })
 
@@ -457,9 +761,39 @@ export function ProjectDetailView({
   }, [confirmingMilestoneId, fundingMilestoneId])
 
   function refreshProject() {
-    setLoading(true)
+    if (project) {
+      setRefreshing(true)
+    } else {
+      setLoading(true)
+    }
     setError('')
     setFetchVersion((version) => version + 1)
+  }
+
+  function silentRefreshProject() {
+    setRefreshing(true)
+    setFetchVersion((version) => version + 1)
+  }
+
+  function handleOpenLogTime() {
+    setTimeNotice('')
+    setShowLogTime(true)
+  }
+
+  function handleCloseLogTime() {
+    setShowLogTime(false)
+    requestAnimationFrame(() => {
+      logTimeBtnRef.current?.focus()
+    })
+  }
+
+  function handleTimeLogged(hoursLogged) {
+    setShowLogTime(false)
+    setTimeNotice(`Logged ${formatHours(hoursLogged)}.`)
+    silentRefreshProject()
+    requestAnimationFrame(() => {
+      logTimeBtnRef.current?.focus()
+    })
   }
 
   function handleOpenCreateMilestone() {
@@ -542,7 +876,8 @@ export function ProjectDetailView({
     }
   }
 
-  const headerProject = project || initialProject
+  const headerProject =
+    project || (initialProject?.id === projectId ? initialProject : null)
   const milestones = Array.isArray(project?.milestones)
     ? project.milestones
     : []
@@ -585,9 +920,9 @@ export function ProjectDetailView({
           type="button"
           className="btn-utility"
           onClick={refreshProject}
-          disabled={loading || fundingMilestoneId !== null}
+          disabled={loading || refreshing || fundingMilestoneId !== null}
         >
-          {loading && project ? 'Refreshing…' : 'Refresh'}
+          {refreshing ? 'Refreshing…' : 'Refresh'}
         </button>
       </div>
 
@@ -918,7 +1253,11 @@ export function ProjectDetailView({
                         </div>
                       ) : null}
 
-                      {/* Step 4 slot: expandable Deliverables & reviews drawer */}
+                      <MilestoneDrawer
+                        milestone={milestone}
+                        user={user}
+                        onMilestoneUpdated={silentRefreshProject}
+                      />
                     </li>
                   )
                 })}
@@ -939,14 +1278,47 @@ export function ProjectDetailView({
                   {formatHours(totalHours)} total
                 </span>
               </div>
+
+              {isFreelancer && !showLogTime ? (
+                <button
+                  ref={logTimeBtnRef}
+                  type="button"
+                  className="btn-primary btn-compact"
+                  onClick={handleOpenLogTime}
+                >
+                  Log time
+                </button>
+              ) : null}
             </div>
+
+            {timeNotice ? (
+              <div className="inline-notice" role="status" aria-live="polite">
+                <span>{timeNotice}</span>
+                <button
+                  type="button"
+                  className="notice-dismiss"
+                  onClick={() => setTimeNotice('')}
+                  aria-label="Dismiss notification"
+                >
+                  Dismiss
+                </button>
+              </div>
+            ) : null}
+
+            {isFreelancer && showLogTime ? (
+              <LogTimePanel
+                projectId={project.id}
+                onClose={handleCloseLogTime}
+                onCreated={handleTimeLogged}
+              />
+            ) : null}
 
             {timeEntries.length === 0 ? (
               <div className="empty-state empty-state-compact">
                 <p className="empty-state-copy">
                   {isClient
                     ? 'No time entries logged yet.'
-                    : 'No time entries logged yet. Time logging opens in the next step.'}
+                    : 'No time entries logged yet. Use Log time to record your hours.'}
                 </p>
               </div>
             ) : (

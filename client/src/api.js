@@ -67,3 +67,43 @@ export async function apiRequest(path, options = {}) {
 
   return data
 }
+
+export async function apiDownload(path, fallbackFilename = 'download') {
+  const headers = new Headers()
+  const token = getToken()
+
+  if (token) {
+    headers.set('Authorization', `Bearer ${token}`)
+  }
+
+  const response = await fetch(path, { headers })
+
+  if (!response.ok) {
+    const rawText = await response.text()
+    let data = null
+
+    if (rawText) {
+      try {
+        data = JSON.parse(rawText)
+      } catch {
+        data = null
+      }
+    }
+
+    const error = new Error(data?.error || 'Download failed')
+    error.status = response.status
+    throw error
+  }
+
+  const blob = await response.blob()
+  const objectUrl = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = objectUrl
+  link.download = fallbackFilename || 'download'
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  window.setTimeout(() => {
+    URL.revokeObjectURL(objectUrl)
+  }, 1000)
+}

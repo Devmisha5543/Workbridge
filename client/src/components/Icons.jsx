@@ -219,6 +219,25 @@ export function IconShield({ size = 14, className }) {
   )
 }
 
+export function IconEdit({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M13.5 3.5L16.5 6.5L7.5 15.5H4.5V12.5L13.5 3.5Z" />
+      <path d="M11.5 5.5L14.5 8.5" />
+    </SvgBase>
+  )
+}
+
+export function IconTrash({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M3.5 5.5H16.5" />
+      <path d="M7.5 5.5V3.8C7.5 3.3 7.9 2.9 8.4 2.9H11.6C12.1 2.9 12.5 3.3 12.5 3.8V5.5" />
+      <path d="M5.5 5.5L6.2 16.2C6.2 16.8 6.7 17.2 7.3 17.2H12.7C13.3 17.2 13.8 16.8 13.8 16.2L14.5 5.5" />
+    </SvgBase>
+  )
+}
+
 export function ProjectIcon({ icon, size = 18, className }) {
   if (icon === 'briefcase') return <IconBriefcase size={size} className={className} />
   if (icon === 'layers') return <IconLayers size={size} className={className} />

@@ -68,7 +68,7 @@ export async function apiRequest(path, options = {}) {
   return data
 }
 
-export async function apiDownload(path, fallbackFilename = 'download') {
+export async function apiFetchBlob(path) {
   const headers = new Headers()
   const token = getToken()
 
@@ -76,7 +76,10 @@ export async function apiDownload(path, fallbackFilename = 'download') {
     headers.set('Authorization', `Bearer ${token}`)
   }
 
-  const response = await fetch(path, { headers })
+  const response = await fetch(path, {
+    headers,
+    cache: 'no-store',
+  })
 
   if (!response.ok) {
     const rawText = await response.text()
@@ -90,12 +93,16 @@ export async function apiDownload(path, fallbackFilename = 'download') {
       }
     }
 
-    const error = new Error(data?.error || 'Download failed')
+    const error = new Error(data?.error || 'Could not load file')
     error.status = response.status
     throw error
   }
 
-  const blob = await response.blob()
+  return response.blob()
+}
+
+export async function apiDownload(path, fallbackFilename = 'download') {
+  const blob = await apiFetchBlob(path)
   const objectUrl = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = objectUrl

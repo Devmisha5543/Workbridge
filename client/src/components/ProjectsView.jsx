@@ -304,7 +304,9 @@ function CreateProjectPanel({ onClose, onCreated }) {
                   <option value="">Select a freelancer</option>
                   {freelancers.map((freelancer) => (
                     <option key={freelancer.id} value={freelancer.id}>
-                      {freelancer.name} ({freelancer.email})
+                      {freelancer.name}
+                      {freelancer.title ? ` — ${freelancer.title}` : ''} (
+                      {freelancer.email})
                     </option>
                   ))}
                 </select>

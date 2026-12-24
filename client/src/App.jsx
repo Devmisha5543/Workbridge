@@ -25,7 +25,7 @@ import { ProjectDetailView } from './components/ProjectDetailView.jsx'
 import { ProjectsView } from './components/ProjectsView.jsx'
 import { SettingsView } from './components/SettingsView.jsx'
 import { TimeLogsView } from './components/TimeLogsView.jsx'
-import { getInitials } from './format.js'
+import { UserAvatar } from './components/UserAvatar.jsx'
 import { useWorkspaceData } from './hooks/useWorkspaceData.js'
 import { applyTheme, getInitialTheme, persistTheme } from './theme.js'
 
@@ -35,7 +35,17 @@ function formatRoleLabel(role) {
   return role
 }
 
-function AuthenticatedWorkspace({ user, theme, onChangeTheme, onToggleTheme, onLogout }) {
+function AuthenticatedWorkspace({
+  user,
+  theme,
+  avatarVersion,
+  onChangeTheme,
+  onToggleTheme,
+  onUserUpdated,
+  onAvatarUpdated,
+  onAccountDeleted,
+  onLogout,
+}) {
   const isClient = user.role === 'client'
   const toolbarNewProjectRef = useRef(null)
   const mobileMenuBtnRef = useRef(null)
@@ -117,6 +127,17 @@ function AuthenticatedWorkspace({ user, theme, onChangeTheme, onToggleTheme, onL
     requestAnimationFrame(() => {
       toolbarNewProjectRef.current?.focus()
     })
+  }
+
+  function handleProjectDeleted() {
+    setSelectedProject(null)
+    setActiveNav('projects')
+    workspace.refreshWorkspace({ silent: true })
+  }
+
+  function handleUserUpdated(nextUser) {
+    onUserUpdated(nextUser)
+    workspace.refreshWorkspace({ silent: true })
   }
 
   const showRail = !selectedProject && activeNav !== 'settings'
@@ -253,9 +274,14 @@ function AuthenticatedWorkspace({ user, theme, onChangeTheme, onToggleTheme, onL
           </p>
 
           <div className="sidebar-profile">
-            <span className="avatar-circle" aria-hidden="true">
-              {getInitials(user.name)}
-            </span>
+            <UserAvatar
+              userId={user.id}
+              name={user.name}
+              hasAvatar={user.has_avatar}
+              avatarUrl={user.avatar_url}
+              version={avatarVersion}
+              size="sm"
+            />
             <div className="sidebar-profile-meta">
               <span className="sidebar-profile-name">{user.name}</span>
               <span className="sidebar-profile-role">
@@ -410,12 +436,17 @@ function AuthenticatedWorkspace({ user, theme, onChangeTheme, onToggleTheme, onL
                 user={user}
                 onBack={() => setSelectedProject(null)}
                 onProjectUpdated={workspace.refreshProject}
+                onProjectDeleted={handleProjectDeleted}
               />
             ) : activeNav === 'settings' ? (
               <SettingsView
                 user={user}
                 theme={theme}
+                avatarVersion={avatarVersion}
                 onChangeTheme={onChangeTheme}
+                onUserUpdated={handleUserUpdated}
+                onAvatarUpdated={onAvatarUpdated}
+                onAccountDeleted={onAccountDeleted}
               />
             ) : activeNav === 'milestones' ? (
               <MilestonesFeedView
@@ -439,6 +470,9 @@ function AuthenticatedWorkspace({ user, theme, onChangeTheme, onToggleTheme, onL
                 searchQuery={searchQuery}
                 onClearSearch={() => setSearchQuery('')}
                 onSelectProjectId={handleSelectProjectId}
+                onTimeEntryChanged={(projectId) =>
+                  workspace.refreshProject(projectId)
+                }
                 onRetry={() => workspace.refreshWorkspace()}
               />
             ) : (
@@ -487,6 +521,7 @@ function AuthenticatedWorkspace({ user, theme, onChangeTheme, onToggleTheme, onL
 export default function App() {
   const [theme, setTheme] = useState(() => getInitialTheme())
   const [user, setUser] = useState(null)
+  const [avatarVersion, setAvatarVersion] = useState(0)
   const [checkingSession, setCheckingSession] = useState(() => Boolean(getToken()))
   const [sessionError, setSessionError] = useState('')
   const [retryCount, setRetryCount] = useState(0)
@@ -563,6 +598,7 @@ export default function App() {
   function handleAuthSuccess({ token, user: nextUser }) {
     setToken(token)
     setSessionError('')
+    setAvatarVersion(0)
     setUser(nextUser)
     setCheckingSession(false)
   }
@@ -570,8 +606,18 @@ export default function App() {
   function handleLogout() {
     clearToken()
     setSessionError('')
+    setAvatarVersion(0)
     setUser(null)
     setCheckingSession(false)
+  }
+
+  function handleUserUpdated(nextUser) {
+    setUser(nextUser)
+  }
+
+  function handleAvatarUpdated(nextUser) {
+    setUser(nextUser)
+    setAvatarVersion((v) => v + 1)
   }
 
   let content
@@ -642,8 +688,12 @@ export default function App() {
         key={user.id}
         user={user}
         theme={theme}
+        avatarVersion={avatarVersion}
         onChangeTheme={handleChangeTheme}
         onToggleTheme={handleToggleTheme}
+        onUserUpdated={handleUserUpdated}
+        onAvatarUpdated={handleAvatarUpdated}
+        onAccountDeleted={handleLogout}
         onLogout={handleLogout}
       />
     )

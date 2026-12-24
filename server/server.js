@@ -6,14 +6,57 @@ const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 
-const app = express();
+const envFile = path.join(__dirname, '.env');
+if (typeof process.loadEnvFile === 'function' && fs.existsSync(envFile)) {
+  try {
+    process.loadEnvFile(envFile);
+  } catch (err) {
+    throw new Error(`Could not load ${envFile}: ${err.message}`);
+  }
+}
 
-app.use(express.json()); //parse req in json form
-
-const JWT_SECRET = process.env.JWT_SECRET || 'workbridge-local-dev-secret';
-if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) {
+const NODE_ENV = process.env.NODE_ENV || 'development';
+const PORT = Number(process.env.PORT) || 3000;
+const CLIENT_ORIGINS = new Set(
+  (process.env.CLIENT_ORIGIN || '')
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean)
+);
+let JWT_SECRET = process.env.JWT_SECRET;
+if (!JWT_SECRET && NODE_ENV === 'production') {
   throw new Error('JWT_SECRET must be set in production');
 }
+if (!JWT_SECRET) {
+  console.warn(
+    'WARNING: JWT_SECRET is unset. Using an insecure local development secret; set JWT_SECRET in server/.env.'
+  );
+  JWT_SECRET = 'workbridge-local-dev-secret';
+}
+
+const app = express();
+
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('X-Frame-Options', 'DENY');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-DNS-Prefetch-Control', 'off');
+
+  const origin = req.headers.origin;
+  if (origin && CLIENT_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+    res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PATCH, DELETE, OPTIONS');
+    if (req.method === 'OPTIONS') return res.sendStatus(204);
+  } else if (origin && CLIENT_ORIGINS.size > 0) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  } else if (req.method === 'OPTIONS') {
+    return res.sendStatus(204);
+  }
+  return next();
+});
+
 const JWT_EXPIRES_IN = '7d';
 
 function signToken(user) {
@@ -86,8 +129,59 @@ const db = mysql.createPool({ //how the server connects with the db
   dateStrings: ['DATE'],
 });
 
-app.get('/api/health', (req, res) => { //get request route
-    res.json({ ok: true, message: 'API running'})
+const authAttempts = new Map();
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 20;
+const authRateLimit = (req, res, next) => {
+  const now = Date.now();
+  const key = req.ip || req.socket.remoteAddress || 'unknown';
+  const attempts = (authAttempts.get(key) || []).filter(
+    (attemptAt) => now - attemptAt < AUTH_WINDOW_MS
+  );
+  if (attempts.length >= AUTH_MAX_ATTEMPTS) {
+    authAttempts.set(key, attempts);
+    return res.status(429).json({
+      error: 'Too many attempts. Please try again later.',
+    });
+  }
+  attempts.push(now);
+  authAttempts.set(key, attempts);
+  if (authAttempts.size > 10000) {
+    const oldestKey = authAttempts.keys().next().value;
+    if (oldestKey !== undefined && oldestKey !== key) authAttempts.delete(oldestKey);
+  }
+  return next();
+};
+const authRateLimitCleanup = setInterval(() => {
+  const cutoff = Date.now() - AUTH_WINDOW_MS;
+  for (const [key, attempts] of authAttempts) {
+    const activeAttempts = attempts.filter((attemptAt) => attemptAt >= cutoff);
+    if (activeAttempts.length === 0) authAttempts.delete(key);
+    else authAttempts.set(key, activeAttempts);
+  }
+}, 5 * 60 * 1000);
+authRateLimitCleanup.unref();
+
+app.use((req, res, next) => {
+  const requestPath = req.path.replace(/\/$/, '');
+  if (
+    req.method === 'POST' &&
+    (requestPath === '/api/login' || requestPath === '/api/register')
+  ) {
+    return authRateLimit(req, res, next);
+  }
+  return next();
+});
+app.use(express.json()); //parse req in json form
+
+app.get('/api/health', async (req, res) => {
+  try {
+    await db.execute('SELECT 1');
+    return res.status(200).json({ status: 'ok', database: 'connected' });
+  } catch (err) {
+    console.error('Health database check failed:', err);
+    return res.status(503).json({ status: 'error', database: 'unavailable' });
+  }
 });
 
 app.post('/api/register', async (req, res) => {
@@ -1172,11 +1266,29 @@ app.get('/api/users/:id/avatar', requireAuth, async (req, res) => {
   }
   try {
     const [rows] = await db.execute(
-      'SELECT avatar_filename FROM users WHERE id = ?',
+      'SELECT id, role, avatar_filename FROM users WHERE id = ?',
       [userId]
     );
     if (rows.length === 0 || !rows[0].avatar_filename) {
       return res.status(404).json({ error: 'Avatar not found' });
+    }
+    const targetUser = rows[0];
+    let hasSharedProject = userId === req.user.id;
+    if (!hasSharedProject) {
+      const [sharedRows] = await db.execute(
+        `SELECT id FROM project
+         WHERE (client_id = ? AND freelancer_id = ?)
+            OR (client_id = ? AND freelancer_id = ?)
+         LIMIT 1`,
+        [req.user.id, userId, userId, req.user.id]
+      );
+      hasSharedProject = sharedRows.length > 0;
+    }
+    if (
+      !hasSharedProject &&
+      !(req.user.role === 'client' && targetUser.role === 'freelancer')
+    ) {
+      return res.status(403).json({ error: 'You do not have access to this avatar' });
     }
     const safeFilename = path.basename(rows[0].avatar_filename);
     const resolvedAvatarDir = path.resolve(avatarUploadDir);
@@ -1900,6 +2012,48 @@ app.get('/api/submissions/:id/download', requireAuth, async (req, res) => {
   }
 });
 
-app.listen(3000, () => {
-    console.log('Server running okay on 3000');
+app.use('/api', (req, res) => {
+  return res.status(404).json({ error: 'Route not found' });
 });
+
+app.use((err, req, res, next) => {
+  if (res.headersSent) return next(err);
+  if (err instanceof multer.MulterError) {
+    const status = err.code === 'LIMIT_FILE_SIZE' ? 413 : 400;
+    return res.status(status).json({ error: status === 413 ? 'Uploaded file is too large' : err.message });
+  }
+  if (err.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Invalid JSON body' });
+  }
+  if (err.type === 'entity.too.large') {
+    return res.status(413).json({ error: 'Request body is too large' });
+  }
+  console.error('Unhandled request error:', err);
+  return res.status(500).json({ error: 'Internal server error' });
+});
+
+const server = app.listen(PORT, () => {
+  console.log(`Server running on port ${PORT}`);
+});
+
+let shuttingDown = false;
+function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`${signal} received; shutting down cleanly`);
+  clearInterval(authRateLimitCleanup);
+  server.close(async (serverErr) => {
+    try {
+      await db.end();
+      if (serverErr) {
+        console.error('HTTP server shutdown error:', serverErr);
+        process.exitCode = 1;
+      }
+    } catch (dbErr) {
+      console.error('Database pool shutdown error:', dbErr);
+      process.exitCode = 1;
+    }
+  });
+}
+process.on('SIGINT', () => shutdown('SIGINT'));
+process.on('SIGTERM', () => shutdown('SIGTERM'));

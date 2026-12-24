@@ -238,6 +238,32 @@ export function IconTrash({ size = 15, className }) {
   )
 }
 
+export function IconPanelLeft({ size = 16, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+      <path d="M7.5 3.5V16.5" />
+    </SvgBase>
+  )
+}
+
+export function IconPanelRight({ size = 16, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <rect x="2.5" y="3.5" width="15" height="13" rx="2" />
+      <path d="M12.5 3.5V16.5" />
+    </SvgBase>
+  )
+}
+
+export function IconChevronDown({ size = 15, className }) {
+  return (
+    <SvgBase size={size} className={className}>
+      <path d="M5 7.5L10 12.5L15 7.5" />
+    </SvgBase>
+  )
+}
+
 export function ProjectIcon({ icon, size = 18, className }) {
   if (icon === 'briefcase') return <IconBriefcase size={size} className={className} />
   if (icon === 'layers') return <IconLayers size={size} className={className} />

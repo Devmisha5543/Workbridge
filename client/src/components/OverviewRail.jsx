@@ -5,7 +5,7 @@ import {
   formatMonthDay,
   getProjectIcon,
 } from '../format.js'
-import { IconFlag, ProjectIcon } from './Icons.jsx'
+import { IconChevronDown, IconFlag, IconPanelRight, ProjectIcon } from './Icons.jsx'
 
 const STATUS_BARS = [
   { key: 'Pending', label: 'Pend', full: 'Pending' },
@@ -102,6 +102,8 @@ function HoursMiniBars({ timeEntries }) {
 
 export function OverviewRail({
   loading,
+  collapsed,
+  onToggleCollapse,
   heldInEscrow,
   releasedTotal,
   unfundedTotal,
@@ -119,11 +121,38 @@ export function OverviewRail({
   )
 
   return (
-    <aside className="overview-rail" aria-label="Workspace overview">
+    <aside
+      id="workspace-overview"
+      className={`overview-rail${collapsed ? ' is-collapsed' : ''}`}
+      aria-label="Workspace overview"
+    >
       <div className="rail-header">
-        <h2 className="rail-title">Overview</h2>
-        <span className="rail-sim-label">Simulated escrow</span>
+        <div className="rail-header-text">
+          <h2 className="rail-title">Overview</h2>
+          <span className="rail-sim-label">Simulated escrow</span>
+        </div>
+
+        <button
+          type="button"
+          className="rail-collapse-btn"
+          onClick={onToggleCollapse}
+          aria-expanded={!collapsed}
+          aria-controls="workspace-overview-body"
+          aria-label={collapsed ? 'Expand overview' : 'Collapse overview'}
+          title={collapsed ? 'Expand overview' : 'Collapse overview'}
+        >
+          <IconPanelRight size={15} className="rail-icon-desktop" />
+          <IconChevronDown
+            size={15}
+            className={`rail-icon-stacked${collapsed ? ' is-collapsed' : ''}`}
+          />
+        </button>
       </div>
+
+      <div
+        id="workspace-overview-body"
+        className={`rail-body${collapsed ? ' is-collapsed' : ''}`}
+      >
 
       {/* KPI Card 1: Simulated Escrow Held */}
       <section className="rail-card" aria-label="Simulated escrow held">
@@ -297,6 +326,7 @@ export function OverviewRail({
           </>
         )}
       </section>
+      </div>
     </aside>
   )
 }

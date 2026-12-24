@@ -1,7 +1,9 @@
 import { useId, useRef, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
 import { apiRequest } from '../api.js'
+import { EASE_OUT, SPRING_NAV } from '../motionTokens.js'
 import { BrandMark } from './BrandMark.jsx'
-import { IconMoon, IconSun } from './Icons.jsx'
+import { IconArrowLeft, IconMoon, IconSun } from './Icons.jsx'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MIN_PASSWORD_LENGTH = 6
@@ -48,18 +50,33 @@ function validateFields(mode, values) {
   return errors
 }
 
-export function AuthForm({ onAuthSuccess, theme = 'light', onToggleTheme }) {
+export function AuthForm({
+  onAuthSuccess,
+  theme = 'light',
+  onToggleTheme,
+  initialMode = 'login',
+  initialRole = null,
+  notice = '',
+  onNavigateHome,
+  onModeChange,
+}) {
   const idPrefix = useId()
   const nameRef = useRef(null)
   const emailRef = useRef(null)
   const passwordRef = useRef(null)
   const roleRef = useRef(null)
 
-  const [mode, setMode] = useState('login')
+  const [mode, setMode] = useState(
+    initialMode === 'register' ? 'register' : 'login'
+  )
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
-  const [role, setRole] = useState('freelancer')
+  const [role, setRole] = useState(
+    initialRole === 'client' || initialRole === 'freelancer'
+      ? initialRole
+      : 'freelancer'
+  )
   const [fieldErrors, setFieldErrors] = useState({})
   const [formError, setFormError] = useState('')
   const [submitting, setSubmitting] = useState(false)
@@ -81,6 +98,7 @@ export function AuthForm({ onAuthSuccess, theme = 'light', onToggleTheme }) {
     setMode(nextMode)
     setFieldErrors({})
     setFormError('')
+    onModeChange?.(nextMode)
   }
 
   function clearFieldError(field) {
@@ -144,6 +162,7 @@ export function AuthForm({ onAuthSuccess, theme = 'light', onToggleTheme }) {
     try {
       const data = await apiRequest(path, {
         method: 'POST',
+        skipUnauthorizedHandler: true,
         body: JSON.stringify(payload),
       })
 
@@ -181,11 +200,38 @@ export function AuthForm({ onAuthSuccess, theme = 'light', onToggleTheme }) {
         </button>
       ) : null}
       <div className={`auth-card${isRegister ? ' auth-card-wide' : ''}`}>
+        {onNavigateHome ? (
+          <button
+            type="button"
+            className="auth-back-link"
+            onClick={onNavigateHome}
+          >
+            <IconArrowLeft size={15} />
+            <span>Back to home</span>
+          </button>
+        ) : null}
+
         <div className="auth-brand">
-          <BrandMark size={24} />
-          <span className="brand-wordmark" translate="no">
-            Workbridge
-          </span>
+          {onNavigateHome ? (
+            <button
+              type="button"
+              className="header-brand-btn"
+              onClick={onNavigateHome}
+              aria-label="Workbridge — back to home"
+            >
+              <BrandMark size={24} />
+              <span className="brand-wordmark" translate="no">
+                Workbridge
+              </span>
+            </button>
+          ) : (
+            <>
+              <BrandMark size={24} />
+              <span className="brand-wordmark" translate="no">
+                Workbridge
+              </span>
+            </>
+          )}
         </div>
 
         <header className="auth-header">
@@ -204,29 +250,68 @@ export function AuthForm({ onAuthSuccess, theme = 'light', onToggleTheme }) {
         >
           <button
             type="button"
-            className="segmented-btn"
+            className={`segmented-btn${!isRegister ? ' is-selected' : ''}`}
             aria-pressed={!isRegister}
             onClick={() => switchMode('login')}
             disabled={submitting}
           >
-            Sign in
+            {!isRegister ? (
+              <motion.span
+                layoutId="auth-mode-indicator"
+                className="segmented-active-pill"
+                transition={SPRING_NAV}
+                aria-hidden="true"
+              />
+            ) : null}
+            <span className="segmented-btn-label">Sign in</span>
           </button>
           <button
             type="button"
-            className="segmented-btn"
+            className={`segmented-btn${isRegister ? ' is-selected' : ''}`}
             aria-pressed={isRegister}
             onClick={() => switchMode('register')}
             disabled={submitting}
           >
-            Create account
+            {isRegister ? (
+              <motion.span
+                layoutId="auth-mode-indicator"
+                className="segmented-active-pill"
+                transition={SPRING_NAV}
+                aria-hidden="true"
+              />
+            ) : null}
+            <span className="segmented-btn-label">Create account</span>
           </button>
         </div>
 
-        {formError ? (
-          <div className="alert alert-error" role="alert">
-            <span className="alert-text">{formError}</span>
-          </div>
-        ) : null}
+        <AnimatePresence mode="wait">
+          {notice && !formError ? (
+            <motion.div
+              key="auth-notice"
+              className="inline-notice auth-notice"
+              role="status"
+              aria-live="polite"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: EASE_OUT }}
+            >
+              <span>{notice}</span>
+            </motion.div>
+          ) : formError ? (
+            <motion.div
+              key="auth-error"
+              className="alert alert-error"
+              role="alert"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={{ duration: 0.16, ease: EASE_OUT }}
+            >
+              <span className="alert-text">{formError}</span>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
 
         <form
           className="auth-form"

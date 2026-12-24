@@ -630,6 +630,7 @@ function PasswordSection() {
     try {
       await apiRequest('/api/me/password', {
         method: 'PATCH',
+        skipUnauthorizedHandler: true,
         body: JSON.stringify({ currentPassword, newPassword }),
       })
       setCurrentPassword('')
@@ -850,6 +851,7 @@ function DeleteAccountSection({ user, onAccountDeleted }) {
     try {
       await apiRequest('/api/me', {
         method: 'DELETE',
+        skipUnauthorizedHandler: true,
         body: JSON.stringify({ password }),
       })
       onAccountDeleted()

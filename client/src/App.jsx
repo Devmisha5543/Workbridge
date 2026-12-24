@@ -1,7 +1,16 @@
 import { useEffect, useRef, useState } from 'react'
-import { apiRequest, clearToken, getToken, setToken } from './api.js'
+import { motion } from 'motion/react'
+import { SPRING_NAV } from './motionTokens.js'
+import {
+  apiRequest,
+  clearToken,
+  getToken,
+  setToken,
+  setUnauthorizedHandler,
+} from './api.js'
 import { AuthForm } from './components/AuthForm.jsx'
 import { BrandMark } from './components/BrandMark.jsx'
+import { LandingPage } from './components/LandingPage.jsx'
 import {
   IconClock,
   IconFlag,
@@ -11,11 +20,12 @@ import {
   IconLogOut,
   IconMenu,
   IconMoon,
+  IconPanelLeft,
+  IconPanelRight,
   IconPlus,
   IconRefresh,
   IconSearch,
   IconSettings,
-  IconShield,
   IconSun,
   IconX,
 } from './components/Icons.jsx'
@@ -28,6 +38,58 @@ import { TimeLogsView } from './components/TimeLogsView.jsx'
 import { UserAvatar } from './components/UserAvatar.jsx'
 import { useWorkspaceData } from './hooks/useWorkspaceData.js'
 import { applyTheme, getInitialTheme, persistTheme } from './theme.js'
+
+const SIDEBAR_COLLAPSED_KEY = 'workbridge_sidebar_collapsed'
+const OVERVIEW_COLLAPSED_KEY = 'workbridge_overview_collapsed'
+
+function readStoredBool(key) {
+  try {
+    return window.localStorage.getItem(key) === 'true'
+  } catch {
+    return false
+  }
+}
+
+function writeStoredBool(key, value) {
+  try {
+    window.localStorage.setItem(key, value ? 'true' : 'false')
+  } catch {
+    // Ignore storage access errors
+  }
+}
+
+const LANDING_SECTIONS = new Set(['how-it-works', 'roles', 'about'])
+
+function parseLocationHash(hash) {
+  const raw = String(hash || '').replace(/^#/, '')
+  if (!raw || raw === '/') {
+    return { route: 'landing', mode: 'login', role: null, section: null }
+  }
+  if (LANDING_SECTIONS.has(raw)) {
+    return { route: 'landing', mode: 'login', role: null, section: raw }
+  }
+  const [pathPart, queryPart = ''] = raw.split('?')
+  if (pathPart === '/login') {
+    return { route: 'auth', mode: 'login', role: null, section: null }
+  }
+  if (pathPart === '/register') {
+    const params = new URLSearchParams(queryPart)
+    const roleParam = params.get('role')
+    const validRole =
+      roleParam === 'client' || roleParam === 'freelancer' ? roleParam : null
+    return { route: 'auth', mode: 'register', role: validRole, section: null }
+  }
+  return { route: 'landing', mode: 'login', role: null, section: null }
+}
+
+function buildAuthHash(mode, role = null) {
+  if (mode === 'register') {
+    return role === 'client' || role === 'freelancer'
+      ? `#/register?role=${role}`
+      : '#/register'
+  }
+  return '#/login'
+}
 
 function formatRoleLabel(role) {
   if (role === 'client') return 'Client'
@@ -48,6 +110,9 @@ function AuthenticatedWorkspace({
 }) {
   const isClient = user.role === 'client'
   const toolbarNewProjectRef = useRef(null)
+  const toolbarSidebarExpandRef = useRef(null)
+  const sidebarCollapseBtnRef = useRef(null)
+  const toolbarOverviewBtnRef = useRef(null)
   const mobileMenuBtnRef = useRef(null)
   const sidebarCloseBtnRef = useRef(null)
 
@@ -57,6 +122,12 @@ function AuthenticatedWorkspace({
   const [searchQuery, setSearchQuery] = useState('')
   const [showCreateProject, setShowCreateProject] = useState(false)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() =>
+    readStoredBool(SIDEBAR_COLLAPSED_KEY)
+  )
+  const [overviewCollapsed, setOverviewCollapsed] = useState(() =>
+    readStoredBool(OVERVIEW_COLLAPSED_KEY)
+  )
 
   const workspace = useWorkspaceData(user)
 
@@ -81,6 +152,35 @@ function AuthenticatedWorkspace({
     setMobileMenuOpen(false)
     requestAnimationFrame(() => {
       mobileMenuBtnRef.current?.focus()
+    })
+  }
+
+  function handleToggleSidebar() {
+    setSidebarCollapsed((prev) => {
+      const next = !prev
+      writeStoredBool(SIDEBAR_COLLAPSED_KEY, next)
+      requestAnimationFrame(() => {
+        if (next) {
+          toolbarSidebarExpandRef.current?.focus()
+        } else {
+          sidebarCollapseBtnRef.current?.focus()
+        }
+      })
+      return next
+    })
+  }
+
+  function handleToggleOverview(options = {}) {
+    const returnFocusToToolbar = Boolean(options.returnFocusToToolbar)
+    setOverviewCollapsed((prev) => {
+      const next = !prev
+      writeStoredBool(OVERVIEW_COLLAPSED_KEY, next)
+      if (next && returnFocusToToolbar) {
+        requestAnimationFrame(() => {
+          toolbarOverviewBtnRef.current?.focus()
+        })
+      }
+      return next
     })
   }
 
@@ -160,7 +260,10 @@ function AuthenticatedWorkspace({
       ) : null}
 
       <aside
-        className={`saas-sidebar${mobileMenuOpen ? ' is-open' : ''}`}
+        id="workspace-sidebar"
+        className={`saas-sidebar${mobileMenuOpen ? ' is-open' : ''}${
+          sidebarCollapsed ? ' is-collapsed' : ''
+        }`}
         aria-label="Primary navigation"
       >
         <div className="sidebar-brand-row">
@@ -177,6 +280,19 @@ function AuthenticatedWorkspace({
           </button>
 
           <button
+            ref={sidebarCollapseBtnRef}
+            type="button"
+            className="sidebar-collapse-btn"
+            onClick={handleToggleSidebar}
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="workspace-sidebar"
+            aria-label="Collapse sidebar"
+            title="Collapse sidebar"
+          >
+            <IconPanelLeft size={15} />
+          </button>
+
+          <button
             ref={sidebarCloseBtnRef}
             type="button"
             className="sidebar-close-btn"
@@ -188,91 +304,38 @@ function AuthenticatedWorkspace({
         </div>
 
         <nav className="sidebar-nav" aria-label="Workspace">
-          <p className="sidebar-section-label">Workspace</p>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item${
-              activeNav === 'projects' && !selectedProject ? ' is-active' : ''
-            }`}
-            aria-current={
-              activeNav === 'projects' && !selectedProject ? 'page' : undefined
-            }
-            onClick={() => handleNavigate('projects')}
-          >
-            <IconFolder size={16} />
-            <span className="sidebar-nav-text">Projects</span>
-            {!workspace.loading && workspace.projects.length > 0 ? (
-              <span className="sidebar-count tabular-nums">
-                {workspace.projects.length}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item${
-              activeNav === 'milestones' && !selectedProject ? ' is-active' : ''
-            }`}
-            aria-current={
-              activeNav === 'milestones' && !selectedProject ? 'page' : undefined
-            }
-            onClick={() => handleNavigate('milestones')}
-          >
-            <IconFlag size={16} />
-            <span className="sidebar-nav-text">Milestones</span>
-            {!workspace.loading && workspace.needsActionCount > 0 ? (
-              <span
-                className="sidebar-count tabular-nums"
-                title={`${workspace.needsActionCount} awaiting your action`}
+          {[
+            { id: 'projects', label: 'Projects', Icon: IconFolder },
+            { id: 'milestones', label: 'Milestones', Icon: IconFlag },
+            { id: 'time', label: 'Time Logs', Icon: IconClock },
+            { id: 'settings', label: 'Settings', Icon: IconSettings },
+          ].map((navItem) => {
+            const isActive = activeNav === navItem.id && !selectedProject
+            const NavIcon = navItem.Icon
+            return (
+              <button
+                key={navItem.id}
+                type="button"
+                className={`sidebar-nav-item${isActive ? ' is-active' : ''}`}
+                aria-current={isActive ? 'page' : undefined}
+                onClick={() => handleNavigate(navItem.id)}
               >
-                {workspace.needsActionCount}
-              </span>
-            ) : null}
-          </button>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item${
-              activeNav === 'time' && !selectedProject ? ' is-active' : ''
-            }`}
-            aria-current={
-              activeNav === 'time' && !selectedProject ? 'page' : undefined
-            }
-            onClick={() => handleNavigate('time')}
-          >
-            <IconClock size={16} />
-            <span className="sidebar-nav-text">Time logs</span>
-            {!workspace.loading && workspace.allTimeEntries.length > 0 ? (
-              <span className="sidebar-count tabular-nums">
-                {workspace.allTimeEntries.length}
-              </span>
-            ) : null}
-          </button>
-
-          <p className="sidebar-section-label sidebar-section-spaced">Account</p>
-
-          <button
-            type="button"
-            className={`sidebar-nav-item${
-              activeNav === 'settings' && !selectedProject ? ' is-active' : ''
-            }`}
-            aria-current={
-              activeNav === 'settings' && !selectedProject ? 'page' : undefined
-            }
-            onClick={() => handleNavigate('settings')}
-          >
-            <IconSettings size={16} />
-            <span className="sidebar-nav-text">Settings</span>
-          </button>
+                {isActive ? (
+                  <motion.span
+                    layoutId="sidebar-active-pill"
+                    className="sidebar-active-pill"
+                    transition={SPRING_NAV}
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <NavIcon size={16} className="sidebar-nav-icon" />
+                <span className="sidebar-nav-text">{navItem.label}</span>
+              </button>
+            )
+          })}
         </nav>
 
         <div className="sidebar-footer">
-          <p className="sidebar-sim-note">
-            <IconShield size={13} />
-            <span>Simulated escrow ledger</span>
-          </p>
-
           <div className="sidebar-profile">
             <UserAvatar
               userId={user.id}
@@ -314,6 +377,21 @@ function AuthenticatedWorkspace({
             >
               <IconMenu size={19} />
             </button>
+
+            {sidebarCollapsed ? (
+              <button
+                ref={toolbarSidebarExpandRef}
+                type="button"
+                className="btn-icon-utility topbar-sidebar-toggle"
+                onClick={handleToggleSidebar}
+                aria-expanded={false}
+                aria-controls="workspace-sidebar"
+                aria-label="Expand sidebar"
+                title="Expand sidebar"
+              >
+                <IconPanelLeft size={15} />
+              </button>
+            ) : null}
 
             {showSearch ? (
               <div className="topbar-search-wrap">
@@ -411,6 +489,21 @@ function AuthenticatedWorkspace({
               </button>
             ) : null}
 
+            {showRail && overviewCollapsed ? (
+              <button
+                ref={toolbarOverviewBtnRef}
+                type="button"
+                className="btn-icon-utility topbar-overview-expand"
+                onClick={() => handleToggleOverview()}
+                aria-expanded={false}
+                aria-controls="workspace-overview"
+                aria-label="Expand overview"
+                title="Expand overview"
+              >
+                <IconPanelRight size={15} />
+              </button>
+            ) : null}
+
             {isClient ? (
               <button
                 ref={toolbarNewProjectRef}
@@ -426,7 +519,11 @@ function AuthenticatedWorkspace({
           </div>
         </header>
 
-        <div className={`saas-content-grid${showRail ? ' has-rail' : ''}`}>
+        <div
+          className={`saas-content-grid${showRail ? ' has-rail' : ''}${
+            showRail && overviewCollapsed ? ' is-rail-collapsed' : ''
+          }`}
+        >
           <main id="main-content" className="saas-main">
             {selectedProject ? (
               <ProjectDetailView
@@ -500,6 +597,13 @@ function AuthenticatedWorkspace({
           {showRail ? (
             <OverviewRail
               loading={workspace.loading}
+              collapsed={overviewCollapsed}
+              onToggleCollapse={() =>
+                handleToggleOverview({
+                  returnFocusToToolbar:
+                    typeof window !== 'undefined' && window.innerWidth >= 1280,
+                })
+              }
               heldInEscrow={workspace.heldInEscrow}
               releasedTotal={workspace.releasedTotal}
               unfundedTotal={workspace.unfundedTotal}
@@ -524,11 +628,58 @@ export default function App() {
   const [avatarVersion, setAvatarVersion] = useState(0)
   const [checkingSession, setCheckingSession] = useState(() => Boolean(getToken()))
   const [sessionError, setSessionError] = useState('')
+  const [sessionNotice, setSessionNotice] = useState('')
   const [retryCount, setRetryCount] = useState(0)
+  const [routeState, setRouteState] = useState(() =>
+    parseLocationHash(window.location.hash)
+  )
 
   useEffect(() => {
     applyTheme(theme)
   }, [theme])
+
+  useEffect(() => {
+    if (checkingSession || user) return
+    if (routeState.route === 'landing' && routeState.section) {
+      requestAnimationFrame(() => {
+        document
+          .getElementById(routeState.section)
+          ?.scrollIntoView({ behavior: 'smooth' })
+      })
+    }
+  }, [checkingSession, user, routeState.route, routeState.section])
+
+  useEffect(() => {
+    function handleHashChange() {
+      const parsed = parseLocationHash(window.location.hash)
+      setRouteState(parsed)
+      if (parsed.route === 'landing' && parsed.section) {
+        requestAnimationFrame(() => {
+          document
+            .getElementById(parsed.section)
+            ?.scrollIntoView({ behavior: 'smooth' })
+        })
+      }
+    }
+    window.addEventListener('hashchange', handleHashChange)
+    return () => window.removeEventListener('hashchange', handleHashChange)
+  }, [])
+
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      clearToken()
+      setUser(null)
+      setAvatarVersion(0)
+      setSessionError('')
+      setCheckingSession(false)
+      setSessionNotice('Your session expired. Please sign in again.')
+      setRouteState({ route: 'auth', mode: 'login', role: null, section: null })
+      if (window.location.hash !== '#/login') {
+        window.location.hash = '#/login'
+      }
+    })
+    return () => setUnauthorizedHandler(null)
+  }, [])
 
   function handleChangeTheme(nextTheme) {
     const normalized = nextTheme === 'dark' ? 'dark' : 'light'
@@ -541,13 +692,48 @@ export default function App() {
     handleChangeTheme(theme === 'dark' ? 'light' : 'dark')
   }
 
+  function navigateToAuth(mode, role = null) {
+    setSessionNotice('')
+    const nextHash = buildAuthHash(mode, role)
+    setRouteState({ route: 'auth', mode, role, section: null })
+    if (window.location.hash !== nextHash) {
+      window.location.hash = nextHash
+    }
+    window.scrollTo({ top: 0 })
+  }
+
+  function navigateToHome() {
+    setSessionNotice('')
+    setRouteState({ route: 'landing', mode: 'login', role: null, section: null })
+    if (window.location.hash !== '#/') {
+      window.location.hash = '#/'
+    }
+    window.scrollTo({ top: 0 })
+  }
+
+  function navigateToSection(sectionId) {
+    setSessionNotice('')
+    setRouteState({
+      route: 'landing',
+      mode: 'login',
+      role: null,
+      section: sectionId,
+    })
+    if (window.location.hash !== `#${sectionId}`) {
+      window.history.replaceState(null, '', `#${sectionId}`)
+    }
+    requestAnimationFrame(() => {
+      document.getElementById(sectionId)?.scrollIntoView({ behavior: 'smooth' })
+    })
+  }
+
   useEffect(() => {
     const token = getToken()
     if (!token) return
 
     let cancelled = false
 
-    apiRequest('/api/me')
+    apiRequest('/api/me', { skipUnauthorizedHandler: true })
       .then((data) => {
         if (cancelled) return
         if (data?.user) {
@@ -598,17 +784,30 @@ export default function App() {
   function handleAuthSuccess({ token, user: nextUser }) {
     setToken(token)
     setSessionError('')
+    setSessionNotice('')
     setAvatarVersion(0)
     setUser(nextUser)
     setCheckingSession(false)
+    if (
+      window.location.hash.startsWith('#/login') ||
+      window.location.hash.startsWith('#/register')
+    ) {
+      window.history.replaceState(null, '', '#/')
+    }
   }
 
   function handleLogout() {
     clearToken()
     setSessionError('')
+    setSessionNotice('')
     setAvatarVersion(0)
     setUser(null)
     setCheckingSession(false)
+    setRouteState({ route: 'landing', mode: 'login', role: null, section: null })
+    if (window.location.hash !== '#/') {
+      window.location.hash = '#/'
+    }
+    window.scrollTo({ top: 0 })
   }
 
   function handleUserUpdated(nextUser) {
@@ -675,13 +874,35 @@ export default function App() {
       </main>
     )
   } else if (!user) {
-    content = (
-      <AuthForm
-        onAuthSuccess={handleAuthSuccess}
-        theme={theme}
-        onToggleTheme={handleToggleTheme}
-      />
-    )
+    if (routeState.route === 'auth') {
+      content = (
+        <AuthForm
+          key={`${routeState.mode}:${routeState.role || ''}`}
+          initialMode={routeState.mode}
+          initialRole={routeState.role}
+          notice={sessionNotice}
+          onAuthSuccess={handleAuthSuccess}
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateHome={navigateToHome}
+          onModeChange={(nextMode) => {
+            const nextHash = buildAuthHash(nextMode)
+            if (window.location.hash !== nextHash) {
+              window.history.replaceState(null, '', nextHash)
+            }
+          }}
+        />
+      )
+    } else {
+      content = (
+        <LandingPage
+          theme={theme}
+          onToggleTheme={handleToggleTheme}
+          onNavigateAuth={navigateToAuth}
+          onNavigateSection={navigateToSection}
+        />
+      )
+    }
   } else {
     content = (
       <AuthenticatedWorkspace

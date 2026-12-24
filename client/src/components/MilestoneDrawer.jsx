@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { apiDownload, apiRequest } from '../api.js'
+import { EASE_OUT } from '../motionTokens.js'
 import {
   formatDateTime,
   formatFileSize,
@@ -405,6 +407,7 @@ export function MilestoneDrawer({ milestone, user, onMilestoneUpdated }) {
   const toggleBtnRef = useRef(null)
   const isClient = user.role === 'client'
   const isFreelancer = user.role === 'freelancer'
+  const prefersReduced = useReducedMotion()
 
   const [isOpen, setIsOpen] = useState(false)
   const [submissions, setSubmissions] = useState([])
@@ -548,8 +551,17 @@ export function MilestoneDrawer({ milestone, user, onMilestoneUpdated }) {
         </button>
       </div>
 
-      {isOpen ? (
-        <div id={panelId} className="drawer-body">
+      <AnimatePresence initial={false}>
+        {isOpen ? (
+          <motion.div
+            key="drawer-body"
+            id={panelId}
+            className="drawer-body"
+            initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={prefersReduced ? { opacity: 0 } : { opacity: 0, y: -4 }}
+            transition={{ duration: 0.18, ease: EASE_OUT }}
+          >
           {drawerNotice ? (
             <div className="inline-notice drawer-notice" role="status" aria-live="polite">
               <span>{drawerNotice}</span>
@@ -708,8 +720,9 @@ export function MilestoneDrawer({ milestone, user, onMilestoneUpdated }) {
               </section>
             </div>
           )}
-        </div>
-      ) : null}
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
     </div>
   )
 }

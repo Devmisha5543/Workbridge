@@ -1,5 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { apiRequest } from '../api.js'
+import { EASE_OUT } from '../motionTokens.js'
 import {
   formatCompactCurrency,
   formatShortDate,
@@ -388,6 +390,7 @@ export function ProjectsView({
   onRetry,
 }) {
   const isClient = user.role === 'client'
+  const prefersReduced = useReducedMotion()
   const [notice, setNotice] = useState('')
 
   const enrichedProjects = useMemo(() => {
@@ -498,12 +501,26 @@ export function ProjectsView({
         </div>
       ) : null}
 
-      {isClient && showCreateForm ? (
-        <CreateProjectPanel
-          onClose={onCloseCreate}
-          onCreated={handleCreated}
-        />
-      ) : null}
+      <AnimatePresence initial={false}>
+        {isClient && showCreateForm ? (
+          <motion.div
+            key="create-project-panel"
+            initial={
+              prefersReduced ? { opacity: 0 } : { opacity: 0, y: -8, scale: 0.99 }
+            }
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={
+              prefersReduced ? { opacity: 0 } : { opacity: 0, y: -6, scale: 0.99 }
+            }
+            transition={{ duration: 0.18, ease: EASE_OUT }}
+          >
+            <CreateProjectPanel
+              onClose={onCloseCreate}
+              onCreated={handleCreated}
+            />
+          </motion.div>
+        ) : null}
+      </AnimatePresence>
 
       {loading ? (
         <div
@@ -581,9 +598,18 @@ export function ProjectsView({
             </button>
           </div>
         </section>
-      ) : viewMode === 'grid' ? (
-        <div className="projects-grid">
-          {filteredProjects.map((item) => {
+      ) : (
+        <AnimatePresence mode="wait" initial={false}>
+          {viewMode === 'grid' ? (
+            <motion.div
+              key="projects-grid-view"
+              className="projects-grid"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16, ease: EASE_OUT }}
+            >
+              {filteredProjects.map((item) => {
             const {
               project,
               detailLoaded,
@@ -701,10 +727,17 @@ export function ProjectsView({
               </button>
             )
           })}
-        </div>
-      ) : (
-        <div className="surface-panel">
-          <table className="data-table projects-list-table">
+            </motion.div>
+          ) : (
+            <motion.div
+              key="projects-list-view"
+              className="surface-panel"
+              initial={prefersReduced ? { opacity: 0 } : { opacity: 0, y: 4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16, ease: EASE_OUT }}
+            >
+              <table className="data-table projects-list-table">
             <caption className="sr-only">
               Your Workbridge projects ({filteredProjects.length})
             </caption>
@@ -795,7 +828,9 @@ export function ProjectsView({
               })}
             </tbody>
           </table>
-        </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
       )}
     </div>
   )

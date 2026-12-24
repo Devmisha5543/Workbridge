@@ -3,7 +3,6 @@ import { apiDownload, apiRequest } from '../api.js'
 import {
   formatDateTime,
   formatFileSize,
-  getReviewDecisionTone,
 } from '../format.js'
 
 const ALLOWED_EXTENSIONS = [
@@ -683,27 +682,20 @@ export function MilestoneDrawer({ milestone, user, onMilestoneUpdated }) {
                   <p className="drawer-empty">No reviews yet.</p>
                 ) : (
                   <ul className="review-list">
-                    {reviews.map((review) => {
-                      const tone = getReviewDecisionTone(review.decision)
-
-                      return (
-                        <li key={review.id} className="review-item">
-                          <div className="review-row-top">
-                            <span className={`status-pill status-${tone}`}>
-                              <span className="status-dot" aria-hidden="true" />
-                              <span>{review.decision}</span>
-                            </span>
-                            <span className="submission-meta tabular-nums">
-                              {review.client_name} ·{' '}
-                              {formatDateTime(review.created_at)}
-                            </span>
-                          </div>
-                          {review.feedback ? (
-                            <p className="review-feedback">{review.feedback}</p>
-                          ) : null}
-                        </li>
-                      )
-                    })}
+                    {reviews.map((review) => (
+                      <li key={review.id} className="review-item">
+                        <div className="review-row-top">
+                          <span className="status-tag">{review.decision}</span>
+                          <span className="submission-meta tabular-nums">
+                            {review.client_name} ·{' '}
+                            {formatDateTime(review.created_at)}
+                          </span>
+                        </div>
+                        {review.feedback ? (
+                          <p className="review-feedback">{review.feedback}</p>
+                        ) : null}
+                      </li>
+                    ))}
                   </ul>
                 )}
 

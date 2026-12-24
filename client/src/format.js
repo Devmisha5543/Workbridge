@@ -4,6 +4,11 @@ const dateFormatter = new Intl.DateTimeFormat('en-US', {
   year: 'numeric',
 })
 
+const shortMonthDayFormatter = new Intl.DateTimeFormat('en-US', {
+  month: 'short',
+  day: 'numeric',
+})
+
 const dateTimeFormatter = new Intl.DateTimeFormat('en-US', {
   month: 'short',
   day: 'numeric',
@@ -19,10 +24,32 @@ const currencyFormatter = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 })
 
+const compactCurrencyFormatter = new Intl.NumberFormat('en-US', {
+  style: 'currency',
+  currency: 'USD',
+  minimumFractionDigits: 0,
+  maximumFractionDigits: 2,
+})
+
 const hoursFormatter = new Intl.NumberFormat('en-US', {
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 })
+
+const PROJECT_ICONS = ['briefcase', 'layers', 'clock', 'file', 'check', 'grid']
+
+export function getProjectIcon(projectId) {
+  const index = Math.abs(Math.floor(Number(projectId) || 0)) % PROJECT_ICONS.length
+  return PROJECT_ICONS[index]
+}
+
+export function getInitials(name) {
+  const cleaned = String(name || '').trim()
+  if (!cleaned) return '?'
+  const parts = cleaned.split(/\s+/).filter(Boolean)
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+}
 
 export function formatShortDate(value) {
   if (!value) return '—'
@@ -38,25 +65,39 @@ export function formatDateTime(value) {
   return dateTimeFormatter.format(date)
 }
 
-export function formatDateOnly(value) {
-  if (!value) return '—'
+function parseDateParts(value) {
+  if (!value) return null
   const raw = String(value).trim()
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(raw)
-  if (match) {
-    const year = Number(match[1])
-    const month = Number(match[2])
-    const day = Number(match[3])
-    const localDate = new Date(year, month - 1, day)
-    if (
-      localDate.getFullYear() === year &&
-      localDate.getMonth() === month - 1 &&
-      localDate.getDate() === day
-    ) {
-      return dateFormatter.format(localDate)
-    }
-    return '—'
+  if (!match) return null
+  const year = Number(match[1])
+  const month = Number(match[2])
+  const day = Number(match[3])
+  const localDate = new Date(year, month - 1, day)
+  if (
+    localDate.getFullYear() === year &&
+    localDate.getMonth() === month - 1 &&
+    localDate.getDate() === day
+  ) {
+    return localDate
   }
-  return formatShortDate(raw)
+  return null
+}
+
+export function formatDateOnly(value) {
+  if (!value) return '—'
+  const local = parseDateParts(value)
+  if (local) return dateFormatter.format(local)
+  return formatShortDate(value)
+}
+
+export function formatMonthDay(value) {
+  if (!value) return '—'
+  const local = parseDateParts(value)
+  if (local) return shortMonthDayFormatter.format(local)
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return '—'
+  return shortMonthDayFormatter.format(date)
 }
 
 export function getTodayDateInput() {
@@ -71,6 +112,12 @@ export function formatCurrency(value) {
   const numeric = Number(value)
   if (!Number.isFinite(numeric)) return '$0.00'
   return currencyFormatter.format(numeric)
+}
+
+export function formatCompactCurrency(value) {
+  const numeric = Number(value)
+  if (!Number.isFinite(numeric)) return '$0'
+  return compactCurrencyFormatter.format(numeric)
 }
 
 export function formatHours(value) {
@@ -88,38 +135,48 @@ export function formatFileSize(bytes) {
   return `${(numeric / (1024 * 1024)).toFixed(1)} MB`
 }
 
-export function getProjectStatusTone(status) {
-  if (status === 'Completed') return 'success'
-  if (status === 'Cancelled') return 'muted'
-  return 'info'
+export function getEscrowStatusLabel(escrowStatus) {
+  if (!escrowStatus) return 'Unfunded'
+  return escrowStatus
 }
 
-export function getMilestoneStatusTone(status) {
-  if (status === 'Approved') return 'success'
-  if (status === 'Revision Requested') return 'warning'
-  if (status === 'Submitted') return 'purple'
-  if (status === 'Funded') return 'info'
-  return 'muted'
+export function milestoneNeedsAction(milestone, role) {
+  if (!milestone) return false
+  if (role === 'client') {
+    return (
+      milestone.status === 'Submitted' ||
+      (milestone.status === 'Pending' && !milestone.escrow_status)
+    )
+  }
+  if (role === 'freelancer') {
+    return (
+      milestone.status === 'Funded' ||
+      milestone.status === 'Revision Requested'
+    )
+  }
+  return false
 }
 
-export function getReviewDecisionTone(decision) {
-  if (decision === 'Approved') return 'success'
-  if (decision === 'Revision Requested') return 'warning'
-  return 'muted'
+export function getProjectProgress(milestones) {
+  const list = Array.isArray(milestones) ? milestones : []
+  const total = list.length
+  if (total === 0) {
+    return { total: 0, approved: 0, percent: null }
+  }
+  const approved = list.filter((item) => item.status === 'Approved').length
+  return {
+    total,
+    approved,
+    percent: Math.round((approved / total) * 100),
+  }
 }
 
-export function getEscrowStatusMeta(escrowStatus) {
-  if (!escrowStatus) {
-    return { label: 'Unfunded', tone: 'muted' }
-  }
-  if (escrowStatus === 'Funded') {
-    return { label: 'Funded', tone: 'info' }
-  }
-  if (escrowStatus === 'Released') {
-    return { label: 'Released', tone: 'success' }
-  }
-  if (escrowStatus === 'Refunded') {
-    return { label: 'Refunded', tone: 'warning' }
-  }
-  return { label: escrowStatus, tone: 'muted' }
+export function getNextMilestoneDueDate(milestones) {
+  const list = Array.isArray(milestones) ? milestones : []
+  const dates = list
+    .filter((item) => item.status !== 'Approved' && item.due_date)
+    .map((item) => String(item.due_date).slice(0, 10))
+    .filter((val) => /^\d{4}-\d{2}-\d{2}$/.test(val))
+    .sort()
+  return dates.length > 0 ? dates[0] : null
 }

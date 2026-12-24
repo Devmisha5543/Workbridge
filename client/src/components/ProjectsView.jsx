@@ -1,6 +1,21 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { apiRequest } from '../api.js'
-import { formatShortDate, getProjectStatusTone } from '../format.js'
+import {
+  formatCompactCurrency,
+  formatShortDate,
+  getInitials,
+  getNextMilestoneDueDate,
+  getProjectIcon,
+  getProjectProgress,
+  milestoneNeedsAction,
+} from '../format.js'
+import {
+  IconAlert,
+  IconCalendar,
+  IconFolder,
+  IconPlus,
+  ProjectIcon,
+} from './Icons.jsx'
 
 const MAX_TITLE_LENGTH = 150
 
@@ -55,9 +70,7 @@ function CreateProjectPanel({ onClose, onCreated }) {
   const freelancerErrorId = `${idPrefix}-freelancer-error`
 
   useEffect(() => {
-    if (titleRef.current) {
-      titleRef.current.focus()
-    }
+    titleRef.current?.focus()
   }, [])
 
   useEffect(() => {
@@ -137,10 +150,10 @@ function CreateProjectPanel({ onClose, onCreated }) {
 
     if (Object.keys(errors).length > 0) {
       setFieldErrors(errors)
-      if (errors.title && titleRef.current) {
-        titleRef.current.focus()
-      } else if (errors.freelancerId && freelancerRef.current) {
-        freelancerRef.current.focus()
+      if (errors.title) {
+        titleRef.current?.focus()
+      } else if (errors.freelancerId) {
+        freelancerRef.current?.focus()
       }
       return
     }
@@ -336,7 +349,7 @@ function CreateProjectPanel({ onClose, onCreated }) {
           </button>
           <button
             type="submit"
-            className="btn-primary"
+            className="btn-primary btn-compact"
             disabled={submitBlocked}
           >
             {submitting ? (
@@ -354,113 +367,107 @@ function CreateProjectPanel({ onClose, onCreated }) {
   )
 }
 
-export function ProjectsView({ user, onSelectProject }) {
+export function ProjectsView({
+  user,
+  projects,
+  detailsById,
+  detailErrorsById,
+  loading,
+  error,
+  partialErrorCount,
+  viewMode,
+  searchQuery,
+  onClearSearch,
+  showCreateForm,
+  onOpenCreate,
+  onCloseCreate,
+  onProjectCreated,
+  onSelectProject,
+  onRetry,
+}) {
   const isClient = user.role === 'client'
-  const newProjectBtnRef = useRef(null)
-
-  const [projects, setProjects] = useState([])
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-  const [fetchVersion, setFetchVersion] = useState(0)
-
-  const [showCreateForm, setShowCreateForm] = useState(false)
   const [notice, setNotice] = useState('')
 
-  useEffect(() => {
-    let cancelled = false
+  const enrichedProjects = useMemo(() => {
+    return projects.map((project) => {
+      const detail = detailsById[project.id]
+      const milestones = Array.isArray(detail?.milestones)
+        ? detail.milestones
+        : []
+      const progress = getProjectProgress(milestones)
+      const totalAmount = milestones.reduce(
+        (sum, m) => sum + (Number(m.amount) || 0),
+        0
+      )
+      const heldAmount = milestones
+        .filter((m) => m.escrow_status === 'Funded')
+        .reduce((sum, m) => sum + (Number(m.amount) || 0), 0)
+      const needsActionCount = milestones.filter((m) =>
+        milestoneNeedsAction(m, user.role)
+      ).length
+      const nextDueDate = getNextMilestoneDueDate(milestones)
 
-    apiRequest('/api/projects')
-      .then((data) => {
-        if (cancelled) return
-        setProjects(Array.isArray(data) ? data : [])
-        setError('')
-      })
-      .catch((err) => {
-        if (cancelled) return
-        setError(
-          err?.status
-            ? err.message
-            : 'Unable to reach the Workbridge server. Confirm the backend is running and retry.'
-        )
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false)
-        }
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [fetchVersion])
-
-  function refreshProjects() {
-    setLoading(true)
-    setError('')
-    setFetchVersion((version) => version + 1)
-  }
-
-  function handleOpenCreate() {
-    setNotice('')
-    setShowCreateForm(true)
-  }
-
-  function handleCloseCreate() {
-    setShowCreateForm(false)
-    requestAnimationFrame(() => {
-      newProjectBtnRef.current?.focus()
+      return {
+        project,
+        detailLoaded: Boolean(detail),
+        detailFailed: Boolean(detailErrorsById[project.id]),
+        progress,
+        totalAmount,
+        heldAmount,
+        needsActionCount,
+        nextDueDate,
+        milestoneTitles: milestones.map((m) => m.title).join(' '),
+      }
     })
-  }
+  }, [projects, detailsById, detailErrorsById, user.role])
 
-  function handleProjectCreated(projectTitle) {
-    setShowCreateForm(false)
+  const normalizedQuery = searchQuery.trim().toLowerCase()
+
+  const filteredProjects = useMemo(() => {
+    if (!normalizedQuery) return enrichedProjects
+    return enrichedProjects.filter((item) => {
+      const { project } = item
+      const haystack = [
+        project.title,
+        project.description,
+        project.status,
+        project.client_name,
+        project.freelancer_name,
+        item.milestoneTitles,
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase()
+      return haystack.includes(normalizedQuery)
+    })
+  }, [enrichedProjects, normalizedQuery])
+
+  function handleCreated(projectTitle) {
     setNotice(`Created “${projectTitle}”.`)
-    refreshProjects()
-    requestAnimationFrame(() => {
-      newProjectBtnRef.current?.focus()
-    })
+    onProjectCreated(projectTitle)
   }
 
   const counterpartyHeading = isClient ? 'Freelancer' : 'Client'
 
   return (
-    <div className="projects-page">
-      <div className="projects-header">
-        <div className="projects-heading-block">
-          <div className="projects-heading-row">
+    <div className="workspace-page">
+      <div className="page-header">
+        <div>
+          <div className="page-heading-row">
             <h1 className="workspace-heading">Projects</h1>
             {!loading && !error ? (
-              <span className="projects-count tabular-nums">
-                {formatProjectCount(projects.length)}
+              <span className="count-text tabular-nums">
+                {filteredProjects.length !== projects.length
+                  ? `${filteredProjects.length} of ${projects.length}`
+                  : formatProjectCount(projects.length)}
               </span>
             ) : null}
           </div>
-          <p className="projects-subtitle">
+          <p className="page-subtitle">
             {isClient
-              ? 'Manage direct engagements, milestones, and simulated escrow.'
-              : 'Track assigned projects, deliverables, and logged hours.'}
+              ? 'Direct engagements, milestone progress, and simulated escrow.'
+              : 'Assigned projects, deliverables, and logged hours.'}
           </p>
-        </div>
-
-        <div className="projects-actions">
-          <button
-            type="button"
-            className="btn-utility"
-            onClick={refreshProjects}
-            disabled={loading}
-          >
-            Refresh
-          </button>
-          {isClient && !showCreateForm ? (
-            <button
-              ref={newProjectBtnRef}
-              type="button"
-              className="btn-primary btn-compact"
-              onClick={handleOpenCreate}
-            >
-              New project
-            </button>
-          ) : null}
         </div>
       </div>
 
@@ -478,25 +485,44 @@ export function ProjectsView({ user, onSelectProject }) {
         </div>
       ) : null}
 
+      {partialErrorCount > 0 ? (
+        <div className="partial-warning" role="status" aria-live="polite">
+          <IconAlert size={15} />
+          <span>
+            Milestone summaries could not load for {partialErrorCount}{' '}
+            {partialErrorCount === 1 ? 'project' : 'projects'}. Cards are still
+            accessible.
+          </span>
+        </div>
+      ) : null}
+
       {isClient && showCreateForm ? (
         <CreateProjectPanel
-          onClose={handleCloseCreate}
-          onCreated={handleProjectCreated}
+          onClose={onCloseCreate}
+          onCreated={handleCreated}
         />
       ) : null}
 
       {loading ? (
         <div
-          className="projects-table-wrap"
+          className={viewMode === 'grid' ? 'projects-grid' : 'surface-panel'}
           role="status"
           aria-live="polite"
         >
-          <div className="table-skeleton" aria-hidden="true">
-            <div className="skeleton-header" />
-            <div className="skeleton-row" />
-            <div className="skeleton-row" />
-            <div className="skeleton-row" />
-          </div>
+          {viewMode === 'grid' ? (
+            <>
+              <div className="project-card-skeleton" aria-hidden="true" />
+              <div className="project-card-skeleton" aria-hidden="true" />
+              <div className="project-card-skeleton" aria-hidden="true" />
+            </>
+          ) : (
+            <div className="table-skeleton" aria-hidden="true">
+              <div className="skeleton-header" />
+              <div className="skeleton-row" />
+              <div className="skeleton-row" />
+              <div className="skeleton-row" />
+            </div>
+          )}
           <span className="sr-only">Loading projects…</span>
         </div>
       ) : error ? (
@@ -507,7 +533,7 @@ export function ProjectsView({ user, onSelectProject }) {
             <button
               type="button"
               className="btn-primary btn-compact"
-              onClick={refreshProjects}
+              onClick={onRetry}
             >
               Retry
             </button>
@@ -515,6 +541,9 @@ export function ProjectsView({ user, onSelectProject }) {
         </section>
       ) : projects.length === 0 ? (
         <section className="empty-state">
+          <span className="empty-icon-circle" aria-hidden="true">
+            <IconFolder size={20} />
+          </span>
           <h2 className="empty-state-title">No projects yet</h2>
           <p className="empty-state-copy">
             {isClient
@@ -526,23 +555,165 @@ export function ProjectsView({ user, onSelectProject }) {
               <button
                 type="button"
                 className="btn-primary btn-compact"
-                onClick={handleOpenCreate}
+                onClick={onOpenCreate}
               >
-                New project
+                <IconPlus size={15} />
+                <span>New project</span>
               </button>
             </div>
           ) : null}
         </section>
+      ) : filteredProjects.length === 0 ? (
+        <section className="empty-state">
+          <h2 className="empty-state-title">No matching projects</h2>
+          <p className="empty-state-copy">
+            Try a different search query or clear search.
+          </p>
+          <div className="empty-state-actions">
+            <button
+              type="button"
+              className="btn-utility"
+              onClick={onClearSearch}
+            >
+              Clear search
+            </button>
+          </div>
+        </section>
+      ) : viewMode === 'grid' ? (
+        <div className="projects-grid">
+          {filteredProjects.map((item) => {
+            const {
+              project,
+              detailLoaded,
+              detailFailed,
+              progress,
+              totalAmount,
+              heldAmount,
+              needsActionCount,
+              nextDueDate,
+            } = item
+            const icon = getProjectIcon(project.id)
+            const counterpartyName = isClient
+              ? project.freelancer_name
+              : project.client_name
+
+            return (
+              <button
+                key={project.id}
+                type="button"
+                className="project-card"
+                onClick={() => onSelectProject(project)}
+              >
+                <span className="project-card-top">
+                  <span className="project-card-icon-box" aria-hidden="true">
+                    <ProjectIcon icon={icon} size={17} />
+                  </span>
+                  {needsActionCount > 0 ? (
+                    <span className="card-action-note tabular-nums">
+                      {needsActionCount} awaiting action
+                    </span>
+                  ) : null}
+                </span>
+
+                <span className="project-card-title">{project.title}</span>
+
+                <span
+                  className={`project-card-desc${
+                    project.description ? '' : ' is-empty'
+                  }`}
+                >
+                  {project.description || 'No description'}
+                </span>
+
+                <span className="project-card-progress">
+                  {detailFailed ? (
+                    <span className="progress-meta-muted">
+                      Details unavailable
+                    </span>
+                  ) : !detailLoaded ? (
+                    <span className="progress-meta-muted">
+                      Loading milestones…
+                    </span>
+                  ) : progress.total === 0 ? (
+                    <span className="progress-meta-muted">
+                      No milestones yet
+                    </span>
+                  ) : (
+                    <>
+                      <span className="progress-label-row tabular-nums">
+                        <span>
+                          {progress.approved} of {progress.total} approved
+                        </span>
+                        <span className="progress-pct">
+                          {progress.percent}%
+                        </span>
+                      </span>
+                      <span
+                        className="progress-track"
+                        role="progressbar"
+                        aria-valuenow={progress.percent}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-label={`${project.title} milestone approval progress`}
+                      >
+                        <span
+                          className="progress-fill"
+                          style={{ width: `${progress.percent}%` }}
+                        />
+                      </span>
+                    </>
+                  )}
+                </span>
+
+                <span className="project-card-footer">
+                  <span className="card-person">
+                    <span className="avatar-circle avatar-sm" aria-hidden="true">
+                      {getInitials(counterpartyName)}
+                    </span>
+                    <span className="card-person-name">{counterpartyName}</span>
+                  </span>
+
+                  <span className="card-metrics tabular-nums">
+                    {detailLoaded && progress.total > 0 ? (
+                      <span
+                        className="card-amount"
+                        title={
+                          heldAmount > 0
+                            ? `${formatCompactCurrency(heldAmount)} held in simulated escrow`
+                            : 'Total milestone value'
+                        }
+                      >
+                        {formatCompactCurrency(totalAmount)}
+                      </span>
+                    ) : null}
+                    <span className="card-date">
+                      <IconCalendar size={12} />
+                      <span>
+                        {nextDueDate
+                          ? formatShortDate(nextDueDate)
+                          : formatShortDate(project.created_at)}
+                      </span>
+                    </span>
+                  </span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
       ) : (
-        <div className="projects-table-wrap">
-          <table className="projects-table">
+        <div className="surface-panel">
+          <table className="data-table projects-list-table">
             <caption className="sr-only">
-              Your Workbridge projects ({formatProjectCount(projects.length)})
+              Your Workbridge projects ({filteredProjects.length})
             </caption>
             <thead>
               <tr>
                 <th scope="col">Project</th>
                 <th scope="col">{counterpartyHeading}</th>
+                <th scope="col">Progress</th>
+                <th scope="col" className="col-amount">
+                  Value
+                </th>
                 <th scope="col">Status</th>
                 <th scope="col">Created</th>
                 <th scope="col" className="col-action">
@@ -551,15 +722,20 @@ export function ProjectsView({ user, onSelectProject }) {
               </tr>
             </thead>
             <tbody>
-              {projects.map((project) => {
+              {filteredProjects.map((item) => {
+                const {
+                  project,
+                  detailLoaded,
+                  progress,
+                  totalAmount,
+                } = item
                 const counterpartyName = isClient
                   ? project.freelancer_name
                   : project.client_name
-                const tone = getProjectStatusTone(project.status)
 
                 return (
                   <tr key={project.id}>
-                    <td className="cell-project" data-label="Project">
+                    <td className="cell-primary" data-label="Project">
                       <button
                         type="button"
                         className="row-title-btn"
@@ -574,11 +750,30 @@ export function ProjectsView({ user, onSelectProject }) {
                     <td className="cell-counterparty" data-label={counterpartyHeading}>
                       {counterpartyName}
                     </td>
-                    <td data-label="Status">
-                      <span className={`status-pill status-${tone}`}>
-                        <span className="status-dot" aria-hidden="true" />
-                        <span>{project.status}</span>
-                      </span>
+                    <td data-label="Progress">
+                      {detailLoaded && progress.total > 0 ? (
+                        <div className="list-progress">
+                          <span className="progress-track progress-track-sm" aria-hidden="true">
+                            <span
+                              className="progress-fill"
+                              style={{ width: `${progress.percent}%` }}
+                            />
+                          </span>
+                          <span className="list-progress-text tabular-nums">
+                            {progress.approved}/{progress.total}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="progress-meta-muted">—</span>
+                      )}
+                    </td>
+                    <td className="cell-amount tabular-nums" data-label="Value">
+                      {detailLoaded && progress.total > 0
+                        ? formatCompactCurrency(totalAmount)
+                        : '—'}
+                    </td>
+                    <td className="cell-status-text" data-label="Status">
+                      {project.status}
                     </td>
                     <td className="cell-date tabular-nums" data-label="Created">
                       {formatShortDate(project.created_at)}

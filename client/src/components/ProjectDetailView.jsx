@@ -5,11 +5,19 @@ import {
   formatDateOnly,
   formatHours,
   formatShortDate,
-  getEscrowStatusMeta,
-  getMilestoneStatusTone,
-  getProjectStatusTone,
+  getEscrowStatusLabel,
+  getProjectIcon,
+  getProjectProgress,
   getTodayDateInput,
 } from '../format.js'
+import {
+  IconArrowLeft,
+  IconClock,
+  IconPlus,
+  IconRefresh,
+  IconShield,
+  ProjectIcon,
+} from './Icons.jsx'
 import { MilestoneDrawer } from './MilestoneDrawer.jsx'
 
 const MAX_TITLE_LENGTH = 150
@@ -114,27 +122,6 @@ function getNextActionCue(milestone, isClient) {
       : 'Approved.'
   }
   return ''
-}
-
-function BackIcon() {
-  return (
-    <svg
-      width="16"
-      height="16"
-      viewBox="0 0 16 16"
-      fill="none"
-      aria-hidden="true"
-      focusable="false"
-    >
-      <path
-        d="M10 3.5L5.5 8L10 12.5"
-        stroke="currentColor"
-        strokeWidth="1.5"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-    </svg>
-  )
 }
 
 function CreateMilestonePanel({ projectId, onClose, onCreated }) {
@@ -681,6 +668,7 @@ export function ProjectDetailView({
   initialProject,
   user,
   onBack,
+  onProjectUpdated,
 }) {
   const isClient = user.role === 'client'
   const isFreelancer = user.role === 'freelancer'
@@ -768,11 +756,35 @@ export function ProjectDetailView({
     }
     setError('')
     setFetchVersion((version) => version + 1)
+    onProjectUpdated?.(projectId)
   }
 
   function silentRefreshProject() {
     setRefreshing(true)
     setFetchVersion((version) => version + 1)
+    onProjectUpdated?.(projectId)
+  }
+
+  function handleOpenCreateMilestone() {
+    setNotice('')
+    setConfirmingMilestoneId(null)
+    setShowCreateMilestone(true)
+  }
+
+  function handleCloseCreateMilestone() {
+    setShowCreateMilestone(false)
+    requestAnimationFrame(() => {
+      newMilestoneBtnRef.current?.focus()
+    })
+  }
+
+  function handleMilestoneCreated(milestoneTitle) {
+    setShowCreateMilestone(false)
+    setNotice(`Added milestone “${milestoneTitle}” (unfunded).`)
+    silentRefreshProject()
+    requestAnimationFrame(() => {
+      newMilestoneBtnRef.current?.focus()
+    })
   }
 
   function handleOpenLogTime() {
@@ -793,28 +805,6 @@ export function ProjectDetailView({
     silentRefreshProject()
     requestAnimationFrame(() => {
       logTimeBtnRef.current?.focus()
-    })
-  }
-
-  function handleOpenCreateMilestone() {
-    setNotice('')
-    setConfirmingMilestoneId(null)
-    setShowCreateMilestone(true)
-  }
-
-  function handleCloseCreateMilestone() {
-    setShowCreateMilestone(false)
-    requestAnimationFrame(() => {
-      newMilestoneBtnRef.current?.focus()
-    })
-  }
-
-  function handleMilestoneCreated(milestoneTitle) {
-    setShowCreateMilestone(false)
-    setNotice(`Added milestone “${milestoneTitle}” (unfunded).`)
-    refreshProject()
-    requestAnimationFrame(() => {
-      newMilestoneBtnRef.current?.focus()
     })
   }
 
@@ -860,7 +850,7 @@ export function ProjectDetailView({
           milestone.amount
         )}).`
       )
-      refreshProject()
+      silentRefreshProject()
     } catch (err) {
       if (activeProjectIdRef.current !== requestedProjectId) return
       setFundErrors((prev) => ({
@@ -878,6 +868,7 @@ export function ProjectDetailView({
 
   const headerProject =
     project || (initialProject?.id === projectId ? initialProject : null)
+  const icon = getProjectIcon(projectId)
   const milestones = Array.isArray(project?.milestones)
     ? project.milestones
     : []
@@ -885,6 +876,7 @@ export function ProjectDetailView({
     ? project.timeEntries
     : []
 
+  const progress = getProjectProgress(milestones)
   const milestonesTotal = milestones.reduce(
     (sum, item) => sum + (Number(item.amount) || 0),
     0
@@ -912,7 +904,7 @@ export function ProjectDetailView({
     <div className="detail-shell">
       <div className="detail-topbar">
         <button type="button" className="detail-back-btn" onClick={onBack}>
-          <BackIcon />
+          <IconArrowLeft size={16} />
           <span>Back to projects</span>
         </button>
 
@@ -922,23 +914,27 @@ export function ProjectDetailView({
           onClick={refreshProject}
           disabled={loading || refreshing || fundingMilestoneId !== null}
         >
-          {refreshing ? 'Refreshing…' : 'Refresh'}
+          <IconRefresh size={14} className={refreshing ? 'spin-icon' : ''} />
+          <span>{refreshing ? 'Refreshing…' : 'Refresh'}</span>
         </button>
       </div>
 
       {headerProject ? (
-        <header className="detail-header">
-          <div className="detail-title-row">
-            <h1 className="workspace-heading">{headerProject.title}</h1>
-            <span
-              className={`status-pill status-${getProjectStatusTone(
-                headerProject.status
-              )}`}
-            >
-              <span className="status-dot" aria-hidden="true" />
-              <span>{headerProject.status}</span>
+        <header className="detail-header-card">
+          <div className="detail-header-top">
+            <div className="detail-header-identity">
+              <span className="project-card-icon-box" aria-hidden="true">
+                <ProjectIcon icon={icon} size={18} />
+              </span>
+              <span className="status-tag">{headerProject.status}</span>
+            </div>
+            <span className="detail-sim-note">
+              <IconShield size={13} />
+              <span>Simulated escrow</span>
             </span>
           </div>
+
+          <h1 className="workspace-heading">{headerProject.title}</h1>
 
           <dl className="detail-meta">
             <div className="detail-meta-item">
@@ -951,7 +947,7 @@ export function ProjectDetailView({
             </div>
             <div className="detail-meta-item">
               <dt>Created</dt>
-              <dd className="tabular-nums">
+              <dd className="tabular-nums detail-date">
                 {formatShortDate(headerProject.created_at)}
               </dd>
             </div>
@@ -959,6 +955,30 @@ export function ProjectDetailView({
 
           {headerProject.description ? (
             <p className="detail-description">{headerProject.description}</p>
+          ) : null}
+
+          {project && progress.total > 0 ? (
+            <div className="detail-progress-row">
+              <div className="progress-label-row tabular-nums">
+                <span>
+                  {progress.approved} of {progress.total} milestones approved
+                </span>
+                <span className="progress-pct">{progress.percent}%</span>
+              </div>
+              <div
+                className="progress-track"
+                role="progressbar"
+                aria-valuenow={progress.percent}
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-label="Milestone approval progress"
+              >
+                <span
+                  className="progress-fill"
+                  style={{ width: `${progress.percent}%` }}
+                />
+              </div>
+            </div>
           ) : null}
         </header>
       ) : null}
@@ -979,8 +999,13 @@ export function ProjectDetailView({
 
       {loading && !project ? (
         <div className="detail-loading" role="status" aria-live="polite">
-          <div className="summary-strip-skeleton" aria-hidden="true" />
-          <div className="projects-table-wrap" aria-hidden="true">
+          <div className="kpi-grid-skeleton" aria-hidden="true">
+            <div className="kpi-card-skeleton" />
+            <div className="kpi-card-skeleton" />
+            <div className="kpi-card-skeleton" />
+            <div className="kpi-card-skeleton" />
+          </div>
+          <div className="surface-panel" aria-hidden="true">
             <div className="table-skeleton">
               <div className="skeleton-header" />
               <div className="skeleton-row" />
@@ -1008,61 +1033,59 @@ export function ProjectDetailView({
         </section>
       ) : project ? (
         <>
-          <section
-            className="summary-panel"
-            aria-label="Project financial and time summary"
-          >
-            <dl className="summary-strip">
-              <div className="summary-cell">
-                <dt className="summary-label">Milestones total</dt>
-                <dd className="summary-dd">
-                  <span className="summary-value tabular-nums">
+          <section aria-label="Project financial and time summary">
+            <dl className="kpi-grid">
+              <div className="kpi-card">
+                <dt className="kpi-label">Milestones total</dt>
+                <dd className="kpi-dd">
+                  <span className="kpi-value tabular-nums">
                     {formatCurrency(milestonesTotal)}
                   </span>
-                  <span className="summary-meta tabular-nums">
+                  <span className="kpi-meta tabular-nums">
                     {formatCount(milestones.length, 'milestone', 'milestones')}
                   </span>
                 </dd>
               </div>
 
-              <div className="summary-cell">
-                <dt className="summary-label">Held in simulated escrow</dt>
-                <dd className="summary-dd">
-                  <span className="summary-value tabular-nums">
+              <div className="kpi-card">
+                <dt className="kpi-label">Held in simulated escrow</dt>
+                <dd className="kpi-dd">
+                  <span className="kpi-value tabular-nums">
                     {formatCurrency(heldInEscrow)}
                   </span>
-                  <span className="summary-meta tabular-nums">
+                  <span className="kpi-meta tabular-nums">
                     {fundedMilestones.length} funded
                   </span>
                 </dd>
               </div>
 
-              <div className="summary-cell">
-                <dt className="summary-label">Released (simulated)</dt>
-                <dd className="summary-dd">
-                  <span className="summary-value tabular-nums">
+              <div className="kpi-card">
+                <dt className="kpi-label">Released (simulated)</dt>
+                <dd className="kpi-dd">
+                  <span className="kpi-value tabular-nums">
                     {formatCurrency(releasedTotal)}
                   </span>
-                  <span className="summary-meta tabular-nums">
+                  <span className="kpi-meta tabular-nums">
                     {releasedMilestones.length} released
                   </span>
                 </dd>
               </div>
 
-              <div className="summary-cell">
-                <dt className="summary-label">Logged hours</dt>
-                <dd className="summary-dd">
-                  <span className="summary-value tabular-nums">
+              <div className="kpi-card">
+                <dt className="kpi-label">Logged hours</dt>
+                <dd className="kpi-dd">
+                  <span className="kpi-value tabular-nums">
                     {formatHours(totalHours)}
                   </span>
-                  <span className="summary-meta tabular-nums">
+                  <span className="kpi-meta tabular-nums">
                     {formatCount(timeEntries.length, 'entry', 'entries')}
                   </span>
                 </dd>
               </div>
             </dl>
-            <p className="summary-note">
-              Escrow balances and funding are simulated for demonstration.
+            <p className="kpi-disclaimer">
+              Escrow balances and funding are simulated for demonstration. No
+              real money is processed.
             </p>
           </section>
 
@@ -1075,7 +1098,7 @@ export function ProjectDetailView({
                 <h2 id="milestones-heading" className="section-title">
                   Milestones
                 </h2>
-                <span className="projects-count tabular-nums">
+                <span className="count-text tabular-nums">
                   {formatCount(milestones.length, 'milestone', 'milestones')}
                 </span>
               </div>
@@ -1087,7 +1110,8 @@ export function ProjectDetailView({
                   className="btn-primary btn-compact"
                   onClick={handleOpenCreateMilestone}
                 >
-                  New milestone
+                  <IconPlus size={15} />
+                  <span>New milestone</span>
                 </button>
               ) : null}
             </div>
@@ -1115,16 +1139,16 @@ export function ProjectDetailView({
                       className="btn-primary btn-compact"
                       onClick={handleOpenCreateMilestone}
                     >
-                      New milestone
+                      <IconPlus size={15} />
+                      <span>New milestone</span>
                     </button>
                   </div>
                 ) : null}
               </div>
             ) : (
-              <ul className="milestones-list">
+              <ul className="milestone-cards-stack">
                 {milestones.map((milestone) => {
-                  const milestoneTone = getMilestoneStatusTone(milestone.status)
-                  const escrowMeta = getEscrowStatusMeta(milestone.escrow_status)
+                  const escrowLabel = getEscrowStatusLabel(milestone.escrow_status)
                   const canFund =
                     isClient &&
                     milestone.status === 'Pending' &&
@@ -1135,22 +1159,14 @@ export function ProjectDetailView({
                   const cue = getNextActionCue(milestone, isClient)
 
                   return (
-                    <li key={milestone.id} className="milestone-row">
+                    <li key={milestone.id} className="milestone-card">
                       <div className="milestone-top">
                         <div className="milestone-title-group">
                           <h3 className="milestone-title">{milestone.title}</h3>
                           <div className="milestone-badges">
-                            <span
-                              className={`status-pill status-${milestoneTone}`}
-                            >
-                              <span className="status-dot" aria-hidden="true" />
-                              <span>{milestone.status}</span>
-                            </span>
-                            <span
-                              className={`status-pill status-${escrowMeta.tone}`}
-                            >
-                              <span className="status-dot" aria-hidden="true" />
-                              <span>Simulated escrow: {escrowMeta.label}</span>
+                            <span className="status-tag">{milestone.status}</span>
+                            <span className="status-tag">
+                              Simulated escrow: {escrowLabel}
                             </span>
                           </div>
                         </div>
@@ -1185,7 +1201,10 @@ export function ProjectDetailView({
                       </div>
 
                       {milestoneFundError ? (
-                        <div className="alert alert-error milestone-alert" role="alert">
+                        <div
+                          className="alert alert-error milestone-alert"
+                          role="alert"
+                        >
                           <span className="alert-text">{milestoneFundError}</span>
                         </div>
                       ) : null}
@@ -1274,7 +1293,7 @@ export function ProjectDetailView({
                 <h2 id="time-entries-heading" className="section-title">
                   Time entries
                 </h2>
-                <span className="projects-count tabular-nums">
+                <span className="count-text tabular-nums">
                   {formatHours(totalHours)} total
                 </span>
               </div>
@@ -1286,7 +1305,8 @@ export function ProjectDetailView({
                   className="btn-primary btn-compact"
                   onClick={handleOpenLogTime}
                 >
-                  Log time
+                  <IconClock size={15} />
+                  <span>Log time</span>
                 </button>
               ) : null}
             </div>
@@ -1322,8 +1342,8 @@ export function ProjectDetailView({
                 </p>
               </div>
             ) : (
-              <div className="projects-table-wrap">
-                <table className="time-table">
+              <div className="surface-panel">
+                <table className="data-table time-table">
                   <caption className="sr-only">
                     Logged time entries ({formatHours(totalHours)} total)
                   </caption>

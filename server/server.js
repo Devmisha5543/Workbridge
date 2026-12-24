@@ -24,6 +24,19 @@ function signToken(user) {
   );
 }
 
+function toPublicUser(row) {
+  return {
+    id: row.id,
+    name: row.name,
+    email: row.email,
+    role: row.role,
+    title: row.title || '',
+    bio: row.bio || '',
+    has_avatar: Boolean(row.avatar_filename),
+    avatar_url: row.avatar_filename ? `/api/users/${row.id}/avatar` : null,
+  };
+}
+
 function requireAuth(req, res, next) {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) {
@@ -118,7 +131,7 @@ app.post('/api/register', async (req, res) => {
     await conn.beginTransaction();
 
     const [result] = await conn.execute(
-      'INSERT INTO users (name, email, password_hash, role) VALUES (?, ?, ?, ?)',
+      'INSERT INTO users (name, email, password_hash, role, title, bio, avatar_filename) VALUES (?, ?, ?, ?, NULL, NULL, NULL)',
       [cleanName, cleanEmail, passwordHash, role]
     );
 
@@ -128,7 +141,15 @@ app.post('/api/register', async (req, res) => {
 
     await conn.commit();
 
-    const user = { id: userId, name: cleanName, email: cleanEmail, role };
+    const user = toPublicUser({
+      id: userId,
+      name: cleanName,
+      email: cleanEmail,
+      role,
+      title: null,
+      bio: null,
+      avatar_filename: null,
+    });
     const token = signToken(user);
 
     return res.status(201).json({
@@ -166,7 +187,7 @@ app.post('/api/login', async (req, res) => {
 
   try {
     const [rows] = await db.execute(
-      'SELECT id, name, email, password_hash, role FROM users WHERE email = ?',
+      'SELECT id, name, email, password_hash, role, title, bio, avatar_filename FROM users WHERE email = ?',
       [cleanEmail]
     );
 
@@ -181,12 +202,7 @@ app.post('/api/login', async (req, res) => {
       return res.status(401).json({ error: 'Invalid email or password' });
     }
 
-    const user = {
-      id: row.id,
-      name: row.name,
-      email: row.email,
-      role: row.role,
-    };
+    const user = toPublicUser(row);
     const token = signToken(user);
 
     return res.status(200).json({
@@ -203,7 +219,7 @@ app.post('/api/login', async (req, res) => {
 app.get('/api/me', requireAuth, async (req, res) => {
   try {
     const [rows] = await db.execute(
-      'SELECT id, name, email, role FROM users WHERE id = ?',
+      'SELECT id, name, email, role, title, bio, avatar_filename FROM users WHERE id = ?',
       [req.user.id]
     );
 
@@ -211,22 +227,133 @@ app.get('/api/me', requireAuth, async (req, res) => {
       return res.status(404).json({ error: 'User not found' });
     }
 
-    return res.json({ user: rows[0] });
+    return res.json({ user: toPublicUser(rows[0]) });
   } catch (err) {
     console.error('Fetch current user error:', err);
     return res.status(500).json({ error: 'Could not load current user' });
   }
 });
 
+app.patch('/api/me', requireAuth, async (req, res) => {
+  const { name, email, title, bio } = req.body || {};
+
+  if (typeof name !== 'string' || !name.trim()) {
+    return res.status(400).json({ error: 'name is required' });
+  }
+  if (name.trim().length > 100) {
+    return res.status(400).json({ error: 'name must be 100 characters or fewer' });
+  }
+  if (typeof email !== 'string' || !email.trim()) {
+    return res.status(400).json({ error: 'email is required' });
+  }
+  const cleanEmail = email.trim().toLowerCase();
+  if (cleanEmail.length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+    return res.status(400).json({ error: 'Please provide a valid email address' });
+  }
+  if (title !== undefined && title !== null && typeof title !== 'string') {
+    return res.status(400).json({ error: 'title must be a string' });
+  }
+  if (bio !== undefined && bio !== null && typeof bio !== 'string') {
+    return res.status(400).json({ error: 'bio must be a string' });
+  }
+
+  const cleanTitle = typeof title === 'string' ? title.trim() : '';
+  const cleanBio = typeof bio === 'string' ? bio.trim() : '';
+  if (cleanTitle.length > 100) {
+    return res.status(400).json({ error: 'title must be 100 characters or fewer' });
+  }
+  if (cleanBio.length > 500) {
+    return res.status(400).json({ error: 'bio must be 500 characters or fewer' });
+  }
+
+  try {
+    const [existingRows] = await db.execute(
+      'SELECT id, email FROM users WHERE id = ?',
+      [req.user.id]
+    );
+    if (existingRows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (cleanEmail !== existingRows[0].email) {
+      const [emailRows] = await db.execute(
+        'SELECT id FROM users WHERE email = ? AND id <> ?',
+        [cleanEmail, req.user.id]
+      );
+      if (emailRows.length > 0) {
+        return res.status(409).json({ error: 'Email is already in use' });
+      }
+    }
+
+    await db.execute(
+      'UPDATE users SET name = ?, email = ?, title = ?, bio = ? WHERE id = ?',
+      [name.trim(), cleanEmail, cleanTitle || null, cleanBio || null, req.user.id]
+    );
+    const [updatedRows] = await db.execute(
+      'SELECT id, name, email, role, title, bio, avatar_filename FROM users WHERE id = ?',
+      [req.user.id]
+    );
+    return res.status(200).json({
+      message: 'Profile updated',
+      user: toPublicUser(updatedRows[0]),
+    });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'Email is already in use' });
+    }
+    console.error('Update profile error:', err);
+    return res.status(500).json({ error: 'Could not update profile' });
+  }
+});
+
+app.patch('/api/me/password', requireAuth, async (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (
+    typeof currentPassword !== 'string' ||
+    !currentPassword ||
+    typeof newPassword !== 'string' ||
+    !newPassword
+  ) {
+    return res.status(400).json({ error: 'currentPassword and newPassword are required' });
+  }
+  if (newPassword.length < 6) {
+    return res.status(400).json({ error: 'Password must be at least 6 characters' });
+  }
+  if (bcrypt.truncates(newPassword)) {
+    return res.status(400).json({ error: 'Password must be 72 bytes or fewer' });
+  }
+
+  try {
+    const [rows] = await db.execute(
+      'SELECT password_hash FROM users WHERE id = ?',
+      [req.user.id]
+    );
+    if (rows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!(await bcrypt.compare(currentPassword, rows[0].password_hash))) {
+      return res.status(401).json({ error: 'Current password is incorrect' });
+    }
+    const passwordHash = await bcrypt.hash(newPassword, 10);
+    await db.execute('UPDATE users SET password_hash = ? WHERE id = ?', [
+      passwordHash,
+      req.user.id,
+    ]);
+    return res.status(200).json({ message: 'Password updated' });
+  } catch (err) {
+    console.error('Update password error:', err);
+    return res.status(500).json({ error: 'Could not update password' });
+  }
+});
+
 app.get('/api/freelancers', requireAuth, requireRole('client'), async (req, res) => {
   try {
     const [rows] = await db.execute(
-      `SELECT u.id, u.name, u.email
+      `SELECT u.id, u.name, u.email, u.role, u.title, u.bio, u.avatar_filename
        FROM freelancer f
        JOIN users u ON u.id = f.user_id
        ORDER BY u.name ASC`
     );
-    return res.json(rows);
+    return res.json(rows.map(toPublicUser));
   } catch (err) {
     console.error('Fetch freelancers error:', err);
     return res.status(500).json({ error: 'Could not load freelancers' });
@@ -383,6 +510,186 @@ app.get('/api/projects/:id', requireAuth, async (req, res) => {
   }
 });
 
+app.patch('/api/projects/:id', requireAuth, requireRole('client'), async (req, res) => {
+  const projectId = Number(req.params.id);
+  if (!Number.isInteger(projectId) || projectId <= 0) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+  const body = req.body || {};
+  if (body.title !== undefined && (typeof body.title !== 'string' || !body.title.trim())) {
+    return res.status(400).json({ error: 'title must be a non-empty string' });
+  }
+  if (typeof body.title === 'string' && body.title.trim().length > 150) {
+    return res.status(400).json({ error: 'title must be 150 characters or fewer' });
+  }
+  if (body.description !== undefined && typeof body.description !== 'string') {
+    return res.status(400).json({ error: 'description must be a string' });
+  }
+  if (
+    body.status !== undefined &&
+    !['In Progress', 'Completed', 'Cancelled'].includes(body.status)
+  ) {
+    return res.status(400).json({ error: 'Invalid project status' });
+  }
+  if (
+    body.freelancerId !== undefined &&
+    (!Number.isInteger(Number(body.freelancerId)) || Number(body.freelancerId) <= 0)
+  ) {
+    return res.status(400).json({ error: 'freelancerId must be a valid ID' });
+  }
+
+  try {
+    const [projectRows] = await db.execute(
+      'SELECT id, client_id, freelancer_id FROM project WHERE id = ?',
+      [projectId]
+    );
+    if (projectRows.length === 0) {
+      return res.status(404).json({ error: 'Project not found' });
+    }
+    const project = projectRows[0];
+    if (project.client_id !== req.user.id) {
+      return res.status(403).json({ error: 'You do not have access to this project' });
+    }
+
+    let nextFreelancerId = project.freelancer_id;
+    if (body.freelancerId !== undefined) {
+      nextFreelancerId = Number(body.freelancerId);
+      if (nextFreelancerId !== project.freelancer_id) {
+        const [freelancerRows] = await db.execute(
+          `SELECT f.user_id
+           FROM freelancer f JOIN users u ON u.id = f.user_id
+           WHERE f.user_id = ? AND u.role = 'freelancer'`,
+          [nextFreelancerId]
+        );
+        if (freelancerRows.length === 0) {
+          return res.status(400).json({ error: 'freelancerId must be a registered freelancer' });
+        }
+        const [milestoneRows] = await db.execute(
+          'SELECT id FROM milestone WHERE project_id = ? LIMIT 1',
+          [projectId]
+        );
+        const [timeEntryRows] = await db.execute(
+          'SELECT id FROM time_entry WHERE project_id = ? LIMIT 1',
+          [projectId]
+        );
+        if (milestoneRows.length > 0 || timeEntryRows.length > 0) {
+          return res.status(409).json({
+            error: 'Cannot reassign freelancer after milestones or time entries exist',
+          });
+        }
+      }
+    }
+
+    const updates = [];
+    const values = [];
+    if (body.title !== undefined) {
+      updates.push('title = ?');
+      values.push(body.title.trim());
+    }
+    if (body.description !== undefined) {
+      updates.push('description = ?');
+      values.push(body.description.trim());
+    }
+    if (body.status !== undefined) {
+      updates.push('status = ?');
+      values.push(body.status);
+    }
+    if (body.freelancerId !== undefined) {
+      updates.push('freelancer_id = ?');
+      values.push(nextFreelancerId);
+    }
+    if (updates.length > 0) {
+      values.push(projectId);
+      await db.execute(`UPDATE project SET ${updates.join(', ')} WHERE id = ?`, values);
+    }
+    const [updatedRows] = await db.execute(
+      `SELECT p.id, p.title, p.description, p.status, p.created_at,
+              p.client_id, c_user.name AS client_name,
+              p.freelancer_id, f_user.name AS freelancer_name
+       FROM project p
+       JOIN users c_user ON c_user.id = p.client_id
+       JOIN users f_user ON f_user.id = p.freelancer_id
+       WHERE p.id = ?`,
+      [projectId]
+    );
+    return res.status(200).json(updatedRows[0]);
+  } catch (err) {
+    console.error('Update project error:', err);
+    return res.status(500).json({ error: 'Could not update project' });
+  }
+});
+
+app.delete('/api/projects/:id', requireAuth, requireRole('client'), async (req, res) => {
+  const projectId = Number(req.params.id);
+  if (!Number.isInteger(projectId) || projectId <= 0) {
+    return res.status(400).json({ error: 'Invalid project ID' });
+  }
+  let conn;
+  const submissionFilenames = [];
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+    const [projectRows] = await conn.execute(
+      'SELECT id, client_id FROM project WHERE id = ? FOR UPDATE',
+      [projectId]
+    );
+    if (projectRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Project not found' });
+    }
+    if (projectRows[0].client_id !== req.user.id) {
+      await conn.rollback();
+      return res.status(403).json({ error: 'You do not have access to this project' });
+    }
+    const [fundedRows] = await conn.execute(
+      `SELECT m.id FROM milestone m
+       JOIN escrow_payment e ON e.milestone_id = m.id
+       WHERE m.project_id = ? AND e.status = 'Funded'
+       LIMIT 1 FOR UPDATE`,
+      [projectId]
+    );
+    if (fundedRows.length > 0) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'Cannot delete a project with funded simulated escrow' });
+    }
+    const [submissionRows] = await conn.execute(
+      `SELECT ws.saved_filename FROM work_submission ws
+       JOIN milestone m ON m.id = ws.milestone_id
+       WHERE m.project_id = ?`,
+      [projectId]
+    );
+    submissionFilenames.push(...submissionRows.map((row) => row.saved_filename));
+    await conn.execute(
+      'DELETE r FROM review r JOIN milestone m ON m.id = r.milestone_id WHERE m.project_id = ?',
+      [projectId]
+    );
+    await conn.execute(
+      'DELETE ws FROM work_submission ws JOIN milestone m ON m.id = ws.milestone_id WHERE m.project_id = ?',
+      [projectId]
+    );
+    await conn.execute(
+      'DELETE e FROM escrow_payment e JOIN milestone m ON m.id = e.milestone_id WHERE m.project_id = ?',
+      [projectId]
+    );
+    await conn.execute('DELETE FROM time_entry WHERE project_id = ?', [projectId]);
+    await conn.execute('DELETE FROM milestone WHERE project_id = ?', [projectId]);
+    await conn.execute('DELETE FROM project WHERE id = ?', [projectId]);
+    await conn.commit();
+    submissionFilenames.forEach((savedFilename) => {
+      if (path.basename(savedFilename) === savedFilename) {
+        removeUploadedFile({ path: path.join(uploadDir, savedFilename) });
+      }
+    });
+    return res.status(200).json({ message: 'Project deleted', id: projectId });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error('Delete project error:', err);
+    return res.status(500).json({ error: 'Could not delete project' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
 app.post('/api/projects/:id/milestones', requireAuth, requireRole('client'), async (req, res) => {
   const projectId = Number(req.params.id);
 
@@ -462,6 +769,173 @@ app.post('/api/projects/:id/milestones', requireAuth, requireRole('client'), asy
     }
     console.error('Create milestone error:', err);
     return res.status(500).json({ error: 'Could not create milestone' });
+  }
+});
+
+app.patch('/api/milestones/:id', requireAuth, requireRole('client'), async (req, res) => {
+  const milestoneId = Number(req.params.id);
+  if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
+    return res.status(400).json({ error: 'Invalid milestone ID' });
+  }
+  const body = req.body || {};
+  if (body.title !== undefined && (typeof body.title !== 'string' || !body.title.trim())) {
+    return res.status(400).json({ error: 'title must be a non-empty string' });
+  }
+  if (typeof body.title === 'string' && body.title.trim().length > 150) {
+    return res.status(400).json({ error: 'title must be 150 characters or fewer' });
+  }
+  if (body.description !== undefined && typeof body.description !== 'string') {
+    return res.status(400).json({ error: 'description must be a string' });
+  }
+  let cleanDueDate;
+  if (body.dueDate !== undefined) {
+    if (body.dueDate === null || body.dueDate === '') {
+      cleanDueDate = null;
+    } else if (typeof body.dueDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body.dueDate.trim())) {
+      return res.status(400).json({ error: 'dueDate must use YYYY-MM-DD format' });
+    } else {
+      cleanDueDate = body.dueDate.trim();
+      const parsedDate = new Date(`${cleanDueDate}T00:00:00.000Z`);
+      if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== cleanDueDate) {
+        return res.status(400).json({ error: 'dueDate is not a valid calendar date' });
+      }
+    }
+  }
+  let cleanAmount;
+  if (body.amount !== undefined) {
+    const parsedAmount = Number(body.amount);
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      return res.status(400).json({ error: 'amount must be a positive number' });
+    }
+    cleanAmount = parsedAmount.toFixed(2);
+    if (Number(cleanAmount) <= 0 || Number(cleanAmount) > 99999999.99) {
+      return res.status(400).json({ error: 'amount must be between 0.01 and 99999999.99' });
+    }
+  }
+
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+    const [milestoneRows] = await conn.execute(
+      `SELECT m.id, m.project_id, m.title, m.description, m.amount,
+              m.due_date, m.status, m.created_at, p.client_id,
+              e.id AS escrow_id, e.status AS escrow_status,
+              e.funded_at, e.released_at
+       FROM milestone m
+       JOIN project p ON p.id = m.project_id
+       LEFT JOIN escrow_payment e ON e.milestone_id = m.id
+       WHERE m.id = ?
+       FOR UPDATE`,
+      [milestoneId]
+    );
+    if (milestoneRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Milestone not found' });
+    }
+    const milestone = milestoneRows[0];
+    if (milestone.client_id !== req.user.id) {
+      await conn.rollback();
+      return res.status(403).json({ error: 'Only the project client can update this milestone' });
+    }
+    if (
+      cleanAmount !== undefined &&
+      Number(cleanAmount) !== Number(milestone.amount) &&
+      (milestone.status !== 'Pending' || milestone.escrow_id !== null)
+    ) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'Amount cannot be changed after escrow is funded' });
+    }
+
+    const updates = [];
+    const values = [];
+    if (body.title !== undefined) {
+      updates.push('title = ?');
+      values.push(body.title.trim());
+    }
+    if (body.description !== undefined) {
+      updates.push('description = ?');
+      values.push(body.description.trim());
+    }
+    if (body.amount !== undefined) {
+      updates.push('amount = ?');
+      values.push(cleanAmount);
+    }
+    if (body.dueDate !== undefined) {
+      updates.push('due_date = ?');
+      values.push(cleanDueDate);
+    }
+    if (updates.length > 0) {
+      values.push(milestoneId);
+      await conn.execute(`UPDATE milestone SET ${updates.join(', ')} WHERE id = ?`, values);
+    }
+    const [updatedRows] = await conn.execute(
+      `SELECT m.id, m.project_id, m.title, m.description, m.amount,
+              m.due_date, m.status, m.created_at, e.status AS escrow_status,
+              e.funded_at, e.released_at
+       FROM milestone m
+       LEFT JOIN escrow_payment e ON e.milestone_id = m.id
+       WHERE m.id = ?`,
+      [milestoneId]
+    );
+    await conn.commit();
+    return res.status(200).json(updatedRows[0]);
+  } catch (err) {
+    if (conn) await conn.rollback();
+    if (err.code === 'ER_TRUNCATED_WRONG_VALUE' || err.code === 'ER_WRONG_VALUE') {
+      return res.status(400).json({ error: 'dueDate is not a valid calendar date' });
+    }
+    console.error('Update milestone error:', err);
+    return res.status(500).json({ error: 'Could not update milestone' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
+
+app.delete('/api/milestones/:id', requireAuth, requireRole('client'), async (req, res) => {
+  const milestoneId = Number(req.params.id);
+  if (!Number.isInteger(milestoneId) || milestoneId <= 0) {
+    return res.status(400).json({ error: 'Invalid milestone ID' });
+  }
+  let conn;
+  try {
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+    const [milestoneRows] = await conn.execute(
+      `SELECT m.id, m.project_id, m.status, p.client_id, e.id AS escrow_id
+       FROM milestone m
+       JOIN project p ON p.id = m.project_id
+       LEFT JOIN escrow_payment e ON e.milestone_id = m.id
+       WHERE m.id = ?
+       FOR UPDATE`,
+      [milestoneId]
+    );
+    if (milestoneRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'Milestone not found' });
+    }
+    const milestone = milestoneRows[0];
+    if (milestone.client_id !== req.user.id) {
+      await conn.rollback();
+      return res.status(403).json({ error: 'Only the project client can delete this milestone' });
+    }
+    if (milestone.status !== 'Pending' || milestone.escrow_id !== null) {
+      await conn.rollback();
+      return res.status(409).json({ error: 'Only pending unfunded milestones can be deleted' });
+    }
+    await conn.execute('DELETE FROM milestone WHERE id = ?', [milestoneId]);
+    await conn.commit();
+    return res.status(200).json({
+      message: 'Milestone deleted',
+      id: milestoneId,
+      project_id: milestone.project_id,
+    });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error('Delete milestone error:', err);
+    return res.status(500).json({ error: 'Could not delete milestone' });
+  } finally {
+    if (conn) conn.release();
   }
 });
 
@@ -582,6 +1056,278 @@ function removeUploadedFile(file) {
     fs.unlink(file.path, () => {});
   }
 }
+
+const avatarUploadDir = path.join(__dirname, 'uploads', 'avatars');
+fs.mkdirSync(avatarUploadDir, { recursive: true });
+
+const avatarExtensions = new Set(['.png', '.jpg', '.jpeg', '.webp']);
+const avatarMimeTypes = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const avatarStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, avatarUploadDir),
+  filename: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    cb(null, `${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
+  },
+});
+const avatarUpload = multer({
+  storage: avatarStorage,
+  fileFilter: (req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (avatarExtensions.has(ext) && avatarMimeTypes.has(file.mimetype)) {
+      return cb(null, true);
+    }
+    return cb(new Error('Avatar must be a PNG, JPG, JPEG, or WEBP image'));
+  },
+  limits: { fileSize: 2 * 1024 * 1024 },
+});
+
+function removeAvatarFile(filename) {
+  if (!filename || path.basename(filename) !== filename) return;
+  const resolvedAvatarDir = path.resolve(avatarUploadDir);
+  const filePath = path.resolve(resolvedAvatarDir, filename);
+  if (!filePath.startsWith(resolvedAvatarDir + path.sep)) return;
+  fs.unlink(filePath, () => {});
+}
+
+app.post('/api/me/avatar', requireAuth, (req, res) => {
+  avatarUpload.single('avatar')(req, res, async (err) => {
+    if (err instanceof multer.MulterError) {
+      if (err.code === 'LIMIT_FILE_SIZE') {
+        return res.status(413).json({ error: 'Avatar must be 2 MB or smaller' });
+      }
+      return res.status(400).json({ error: err.message });
+    }
+    if (err) {
+      return res.status(400).json({ error: err.message });
+    }
+    if (!req.file) {
+      return res.status(400).json({ error: 'Please attach an avatar image' });
+    }
+
+    let avatarUpdated = false;
+    try {
+      const [currentRows] = await db.execute(
+        'SELECT avatar_filename FROM users WHERE id = ?',
+        [req.user.id]
+      );
+      if (currentRows.length === 0) {
+        removeAvatarFile(req.file.filename);
+        return res.status(404).json({ error: 'User not found' });
+      }
+      const previousFilename = currentRows[0].avatar_filename;
+      await db.execute('UPDATE users SET avatar_filename = ? WHERE id = ?', [
+        req.file.filename,
+        req.user.id,
+      ]);
+      avatarUpdated = true;
+      if (previousFilename && previousFilename !== req.file.filename) {
+        removeAvatarFile(previousFilename);
+      }
+      const [updatedRows] = await db.execute(
+        'SELECT id, name, email, role, title, bio, avatar_filename FROM users WHERE id = ?',
+        [req.user.id]
+      );
+      return res.status(200).json({
+        message: 'Avatar updated',
+        user: toPublicUser(updatedRows[0]),
+      });
+    } catch (dbErr) {
+      if (!avatarUpdated) removeAvatarFile(req.file.filename);
+      console.error('Update avatar error:', dbErr);
+      return res.status(500).json({ error: 'Could not update avatar' });
+    }
+  });
+});
+
+app.delete('/api/me/avatar', requireAuth, async (req, res) => {
+  try {
+    const [currentRows] = await db.execute(
+      'SELECT avatar_filename FROM users WHERE id = ?',
+      [req.user.id]
+    );
+    if (currentRows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    const previousFilename = currentRows[0].avatar_filename;
+    await db.execute('UPDATE users SET avatar_filename = NULL WHERE id = ?', [req.user.id]);
+    removeAvatarFile(previousFilename);
+    const [updatedRows] = await db.execute(
+      'SELECT id, name, email, role, title, bio, avatar_filename FROM users WHERE id = ?',
+      [req.user.id]
+    );
+    return res.status(200).json({
+      message: 'Avatar removed',
+      user: toPublicUser(updatedRows[0]),
+    });
+  } catch (err) {
+    console.error('Remove avatar error:', err);
+    return res.status(500).json({ error: 'Could not remove avatar' });
+  }
+});
+
+app.get('/api/users/:id/avatar', requireAuth, async (req, res) => {
+  const userId = Number(req.params.id);
+  if (!Number.isInteger(userId) || userId <= 0) {
+    return res.status(400).json({ error: 'Invalid user ID' });
+  }
+  try {
+    const [rows] = await db.execute(
+      'SELECT avatar_filename FROM users WHERE id = ?',
+      [userId]
+    );
+    if (rows.length === 0 || !rows[0].avatar_filename) {
+      return res.status(404).json({ error: 'Avatar not found' });
+    }
+    const safeFilename = path.basename(rows[0].avatar_filename);
+    const resolvedAvatarDir = path.resolve(avatarUploadDir);
+    const filePath = path.resolve(resolvedAvatarDir, safeFilename);
+    if (
+      safeFilename !== rows[0].avatar_filename ||
+      !filePath.startsWith(resolvedAvatarDir + path.sep)
+    ) {
+      return res.status(400).json({ error: 'Invalid file path' });
+    }
+    if (!fs.existsSync(filePath)) {
+      return res.status(404).json({ error: 'Avatar file not found' });
+    }
+    res.setHeader('Cache-Control', 'private, no-store');
+    return res.sendFile(filePath, (err) => {
+      if (err && !res.headersSent) {
+        console.error('Send avatar error:', err);
+        return res.status(err.code === 'ENOENT' ? 404 : 500).json({
+          error: 'Could not load avatar',
+        });
+      }
+    });
+  } catch (err) {
+    console.error('Fetch avatar error:', err);
+    return res.status(500).json({ error: 'Could not load avatar' });
+  }
+});
+
+app.delete('/api/me', requireAuth, async (req, res) => {
+  const { password } = req.body || {};
+  if (typeof password !== 'string' || !password) {
+    return res.status(400).json({ error: 'password is required' });
+  }
+
+  let conn;
+  let avatarFilename = null;
+  const submissionFilenames = [];
+  try {
+    const [passwordRows] = await db.execute(
+      'SELECT password_hash FROM users WHERE id = ?',
+      [req.user.id]
+    );
+    if (passwordRows.length === 0) {
+      return res.status(404).json({ error: 'User not found' });
+    }
+    if (!(await bcrypt.compare(password, passwordRows[0].password_hash))) {
+      return res.status(401).json({ error: 'Password is incorrect' });
+    }
+
+    conn = await db.getConnection();
+    await conn.beginTransaction();
+    const [userRows] = await conn.execute(
+      'SELECT avatar_filename FROM users WHERE id = ? FOR UPDATE',
+      [req.user.id]
+    );
+    if (userRows.length === 0) {
+      await conn.rollback();
+      return res.status(404).json({ error: 'User not found' });
+    }
+    avatarFilename = userRows[0].avatar_filename;
+
+    if (req.user.role === 'client') {
+      const [fundedRows] = await conn.execute(
+        `SELECT m.id
+         FROM milestone m
+         JOIN project p ON p.id = m.project_id
+         JOIN escrow_payment e ON e.milestone_id = m.id
+         WHERE p.client_id = ? AND e.status = 'Funded'
+         LIMIT 1 FOR UPDATE`,
+        [req.user.id]
+      );
+      if (fundedRows.length > 0) {
+        await conn.rollback();
+        return res.status(409).json({
+          error: 'Cannot delete account while simulated escrow is funded on an active milestone',
+        });
+      }
+      const [submissionRows] = await conn.execute(
+        `SELECT ws.saved_filename
+         FROM work_submission ws
+         JOIN milestone m ON m.id = ws.milestone_id
+         JOIN project p ON p.id = m.project_id
+         WHERE p.client_id = ?`,
+        [req.user.id]
+      );
+      submissionFilenames.push(...submissionRows.map((row) => row.saved_filename));
+      await conn.execute(
+        `DELETE r FROM review r
+         JOIN milestone m ON m.id = r.milestone_id
+         JOIN project p ON p.id = m.project_id
+         WHERE p.client_id = ?`,
+        [req.user.id]
+      );
+      await conn.execute(
+        `DELETE ws FROM work_submission ws
+         JOIN milestone m ON m.id = ws.milestone_id
+         JOIN project p ON p.id = m.project_id
+         WHERE p.client_id = ?`,
+        [req.user.id]
+      );
+      await conn.execute(
+        `DELETE e FROM escrow_payment e
+         JOIN milestone m ON m.id = e.milestone_id
+         JOIN project p ON p.id = m.project_id
+         WHERE p.client_id = ?`,
+        [req.user.id]
+      );
+      await conn.execute(
+        'DELETE FROM time_entry WHERE project_id IN (SELECT id FROM project WHERE client_id = ?)',
+        [req.user.id]
+      );
+      await conn.execute(
+        'DELETE FROM milestone WHERE project_id IN (SELECT id FROM project WHERE client_id = ?)',
+        [req.user.id]
+      );
+      await conn.execute('DELETE FROM project WHERE client_id = ?', [req.user.id]);
+    } else {
+      const [projectRows] = await conn.execute(
+        'SELECT id FROM project WHERE freelancer_id = ? LIMIT 1 FOR UPDATE',
+        [req.user.id]
+      );
+      if (projectRows.length > 0) {
+        await conn.rollback();
+        return res.status(409).json({
+          error: 'Cannot delete account while assigned to existing projects',
+        });
+      }
+      const [submissionRows] = await conn.execute(
+        'SELECT saved_filename FROM work_submission WHERE freelancer_id = ?',
+        [req.user.id]
+      );
+      submissionFilenames.push(...submissionRows.map((row) => row.saved_filename));
+    }
+
+    await conn.execute('DELETE FROM users WHERE id = ?', [req.user.id]);
+    await conn.commit();
+    submissionFilenames.forEach((savedFilename) => {
+      if (path.basename(savedFilename) === savedFilename) {
+        removeUploadedFile({ path: path.join(uploadDir, savedFilename) });
+      }
+    });
+    removeAvatarFile(avatarFilename);
+    return res.status(200).json({ message: 'Account deleted' });
+  } catch (err) {
+    if (conn) await conn.rollback();
+    console.error('Delete account error:', err);
+    return res.status(500).json({ error: 'Could not delete account' });
+  } finally {
+    if (conn) conn.release();
+  }
+});
 
 app.post('/api/milestones/:id/submissions', requireAuth, requireRole('freelancer'), (req, res) => {
   const milestoneId = Number(req.params.id);
@@ -771,6 +1517,97 @@ app.post('/api/projects/:id/time-entries', requireAuth, requireRole('freelancer'
     }
     console.error('Create time entry error:', err);
     return res.status(500).json({ error: 'Could not log time entry' });
+  }
+});
+
+app.patch('/api/time-entries/:id', requireAuth, requireRole('freelancer'), async (req, res) => {
+  const entryId = Number(req.params.id);
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    return res.status(400).json({ error: 'Invalid time entry ID' });
+  }
+  const { hours, description, workDate } = req.body || {};
+  if (hours === undefined || hours === null || hours === '') {
+    return res.status(400).json({ error: 'hours is required' });
+  }
+  const parsedHours = Number(hours);
+  if (!Number.isFinite(parsedHours) || parsedHours <= 0) {
+    return res.status(400).json({ error: 'hours must be a positive number' });
+  }
+  const cleanHours = parsedHours.toFixed(2);
+  if (Number(cleanHours) <= 0 || Number(cleanHours) > 999.99) {
+    return res.status(400).json({ error: 'hours must be between 0.01 and 999.99' });
+  }
+  if (typeof description !== 'string' || !description.trim()) {
+    return res.status(400).json({ error: 'description is required' });
+  }
+  const cleanDescription = description.trim();
+  if (cleanDescription.length > 255) {
+    return res.status(400).json({ error: 'description must be 255 characters or fewer' });
+  }
+  const trimmedDate = typeof workDate === 'string' ? workDate.trim() : '';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDate)) {
+    return res.status(400).json({ error: 'workDate is required in YYYY-MM-DD format' });
+  }
+  const parsedDate = new Date(`${trimmedDate}T00:00:00.000Z`);
+  if (Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== trimmedDate) {
+    return res.status(400).json({ error: 'workDate is not a valid calendar date' });
+  }
+
+  try {
+    const [entryRows] = await db.execute(
+      'SELECT id, project_id, freelancer_id FROM time_entry WHERE id = ?',
+      [entryId]
+    );
+    if (entryRows.length === 0) {
+      return res.status(404).json({ error: 'Time entry not found' });
+    }
+    if (entryRows[0].freelancer_id !== req.user.id) {
+      return res.status(403).json({ error: 'You do not have access to this time entry' });
+    }
+    await db.execute(
+      'UPDATE time_entry SET hours = ?, description = ?, work_date = ? WHERE id = ?',
+      [cleanHours, cleanDescription, trimmedDate, entryId]
+    );
+    const [updatedRows] = await db.execute(
+      'SELECT id, project_id, freelancer_id, hours, description, work_date, created_at FROM time_entry WHERE id = ?',
+      [entryId]
+    );
+    return res.status(200).json(updatedRows[0]);
+  } catch (err) {
+    if (err.code === 'ER_TRUNCATED_WRONG_VALUE' || err.code === 'ER_WRONG_VALUE') {
+      return res.status(400).json({ error: 'workDate is not a valid calendar date' });
+    }
+    console.error('Update time entry error:', err);
+    return res.status(500).json({ error: 'Could not update time entry' });
+  }
+});
+
+app.delete('/api/time-entries/:id', requireAuth, requireRole('freelancer'), async (req, res) => {
+  const entryId = Number(req.params.id);
+  if (!Number.isInteger(entryId) || entryId <= 0) {
+    return res.status(400).json({ error: 'Invalid time entry ID' });
+  }
+  try {
+    const [entryRows] = await db.execute(
+      'SELECT id, project_id, freelancer_id FROM time_entry WHERE id = ?',
+      [entryId]
+    );
+    if (entryRows.length === 0) {
+      return res.status(404).json({ error: 'Time entry not found' });
+    }
+    const entry = entryRows[0];
+    if (entry.freelancer_id !== req.user.id) {
+      return res.status(403).json({ error: 'You do not have access to this time entry' });
+    }
+    await db.execute('DELETE FROM time_entry WHERE id = ?', [entryId]);
+    return res.status(200).json({
+      message: 'Time entry deleted',
+      id: entryId,
+      project_id: entry.project_id,
+    });
+  } catch (err) {
+    console.error('Delete time entry error:', err);
+    return res.status(500).json({ error: 'Could not delete time entry' });
   }
 });
 

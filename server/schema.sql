@@ -4,6 +4,9 @@ CREATE TABLE IF NOT EXISTS users (
   email VARCHAR(255) NOT NULL UNIQUE,
   password_hash VARCHAR(255) NOT NULL,
   role ENUM('client', 'freelancer') NOT NULL,
+  title VARCHAR(100) NULL,
+  bio VARCHAR(500) NULL,
+  avatar_filename VARCHAR(255) NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 ) ENGINE=InnoDB;
 

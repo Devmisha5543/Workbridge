@@ -1,6 +1,7 @@
 import { useId, useRef, useState } from 'react'
 import { apiRequest } from '../api.js'
 import { BrandMark } from './BrandMark.jsx'
+import { IconMoon, IconSun } from './Icons.jsx'
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 const MIN_PASSWORD_LENGTH = 6
@@ -47,7 +48,7 @@ function validateFields(mode, values) {
   return errors
 }
 
-export function AuthForm({ onAuthSuccess }) {
+export function AuthForm({ onAuthSuccess, theme = 'light', onToggleTheme }) {
   const idPrefix = useId()
   const nameRef = useRef(null)
   const emailRef = useRef(null)
@@ -168,6 +169,17 @@ export function AuthForm({ onAuthSuccess }) {
 
   return (
     <main id="main-content" className="auth-shell">
+      {onToggleTheme ? (
+        <button
+          type="button"
+          className="btn-icon-utility auth-theme-toggle"
+          onClick={onToggleTheme}
+          aria-label={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+          title={`Switch to ${theme === 'dark' ? 'light' : 'dark'} mode`}
+        >
+          {theme === 'dark' ? <IconSun size={16} /> : <IconMoon size={16} />}
+        </button>
+      ) : null}
       <div className={`auth-card${isRegister ? ' auth-card-wide' : ''}`}>
         <div className="auth-brand">
           <BrandMark size={24} />
